@@ -1204,10 +1204,6 @@ export function App() {
         apiKeys={apiKeys}
         onOpenApiModal={handleOpenApiModal}
         onOpenExportModal={handleOpenExportModal}
-        canUndo={historyFlags.canUndo}
-        canRedo={historyFlags.canRedo}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
         hasCues={cues.length > 0}
         hasVideo={Boolean(videoFile)}
       />
@@ -1235,6 +1231,10 @@ export function App() {
           onFitModeChange={handleFitModeChange}
           onToggleSafeZone={handleToggleSafeZone}
           onPositionChange={handlePositionChange}
+          canUndo={historyFlags.canUndo}
+          canRedo={historyFlags.canRedo}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
         />
 
         {/* Side / Bottom Tabbed Inspector (collapsible on < lg, always open on lg:) */}

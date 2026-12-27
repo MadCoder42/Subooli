@@ -10,6 +10,8 @@ import {
   Move,
   Maximize2,
   Minimize2,
+  Undo2,
+  Redo2,
 } from 'lucide-react';
 import { useI18n } from '../i18n/LanguageContext';
 import type {
@@ -47,6 +49,10 @@ interface VideoStageProps {
   onFitModeChange: (mode: VideoFitMode) => void;
   onToggleSafeZone: () => void;
   onPositionChange: (posX: number, posY: number) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5];
@@ -115,6 +121,10 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
   onFitModeChange,
   onToggleSafeZone,
   onPositionChange,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
 }) => {
   const { lang } = useI18n();
   const isFa = lang === 'fa';
@@ -796,12 +806,12 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
       />
 
       {/* Top Slim Stage Toolbar (excluded from fullscreen container) */}
-      <div className="shrink-0 h-11 px-3 lg:px-5 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90">
+      <div className="shrink-0 h-11 px-2.5 sm:px-3 lg:px-5 flex items-center justify-between gap-1.5 sm:gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] cursor-pointer transition-[background-color,border-color] duration-150 shrink-0"
+            className="h-7 px-2 sm:px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] cursor-pointer transition-[background-color,border-color] duration-150 shrink-0"
           >
             {videoUrl ? (
               <Film className="w-3.5 h-3.5 text-[var(--accent)]" />
@@ -826,7 +836,42 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Connected Undo / Redo Control Group */}
+          <div
+            role="group"
+            aria-label={isFa ? 'بازگردانی و انجام مجدد' : 'Undo and Redo'}
+            dir="ltr"
+            className="inline-flex items-center bg-[var(--bg-elevated)] rounded-md border border-[var(--border-subtle)] overflow-hidden shrink-0"
+          >
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title={isFa ? 'بازگردانی (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+              aria-label={isFa ? 'بازگردانی (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+              className="w-7 h-7 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[var(--text-secondary)] cursor-pointer transition-[background-color,color,opacity] duration-150"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <span
+              className="w-px h-3.5 bg-[var(--border-subtle)] shrink-0"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title={isFa ? 'انجام مجدد (Ctrl+Shift+Z)' : 'Redo (Ctrl+Shift+Z)'}
+              aria-label={
+                isFa ? 'انجام مجدد (Ctrl+Shift+Z)' : 'Redo (Ctrl+Shift+Z)'
+              }
+              className="w-7 h-7 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[var(--text-secondary)] cursor-pointer transition-[background-color,color,opacity] duration-150"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
           {/* Video Fit Mode Segmented Mini Control */}
           <div
             role="group"
@@ -845,7 +890,7 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
                 type="button"
                 onClick={() => onFitModeChange(opt.id)}
                 aria-pressed={fitMode === opt.id}
-                className={`px-2 py-1 rounded text-xs font-medium cursor-pointer transition-[background-color,color] duration-150 ${
+                className={`px-1.5 sm:px-2 py-1 rounded text-xs font-medium cursor-pointer transition-[background-color,color] duration-150 ${
                   fitMode === opt.id
                     ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'

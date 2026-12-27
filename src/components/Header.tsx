@@ -6,8 +6,6 @@ import {
   Moon,
   KeyRound,
   Download,
-  Undo2,
-  Redo2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { useI18n } from '../i18n/LanguageContext';
@@ -26,10 +24,6 @@ interface HeaderProps {
   apiKeys: ApiKeyItem[];
   onOpenApiModal: () => void;
   onOpenExportModal: () => void;
-  canUndo: boolean;
-  canRedo: boolean;
-  onUndo: () => void;
-  onRedo: () => void;
   hasCues: boolean;
   hasVideo: boolean;
 }
@@ -42,10 +36,6 @@ const HeaderInner: React.FC<HeaderProps> = ({
   apiKeys,
   onOpenApiModal,
   onOpenExportModal,
-  canUndo,
-  canRedo,
-  onUndo,
-  onRedo,
   hasCues,
   hasVideo,
 }) => {
@@ -118,41 +108,8 @@ const HeaderInner: React.FC<HeaderProps> = ({
         </button>
       </div>
 
-      {/* End: Undo/Redo, Controls & Export */}
-      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-        {/* Connected Undo / Redo Control Group */}
-        <div
-          role="group"
-          aria-label={isFa ? 'بازگردانی و انجام مجدد' : 'Undo and Redo'}
-          dir="ltr"
-          className="inline-flex items-center bg-[var(--bg-elevated)] rounded-lg border border-[var(--border-subtle)] overflow-hidden shrink-0"
-        >
-          <button
-            type="button"
-            onClick={onUndo}
-            disabled={!canUndo}
-            title={isFa ? 'بازگردانی (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
-            aria-label={isFa ? 'بازگردانی (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
-            className="w-7 sm:w-8 h-8 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[var(--text-secondary)] cursor-pointer transition-[background-color,color,opacity] duration-150"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <span
-            className="w-px h-4 bg-[var(--border-subtle)] shrink-0"
-            aria-hidden="true"
-          />
-          <button
-            type="button"
-            onClick={onRedo}
-            disabled={!canRedo}
-            title={isFa ? 'انجام مجدد (Ctrl+Shift+Z)' : 'Redo (Ctrl+Shift+Z)'}
-            aria-label={isFa ? 'انجام مجدد (Ctrl+Shift+Z)' : 'Redo (Ctrl+Shift+Z)'}
-            className="w-7 sm:w-8 h-8 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[var(--text-secondary)] cursor-pointer transition-[background-color,color,opacity] duration-150"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
+      {/* End: Controls & Export */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {/* Language Toggle */}
         <button
           type="button"

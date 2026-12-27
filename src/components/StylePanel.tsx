@@ -1,6 +1,7 @@
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
 import { useI18n } from '../i18n/LanguageContext';
+import { ColorPickerField } from './ColorPicker';
 import type {
   AnimationPresetId,
   CustomFontRecord,
@@ -49,20 +50,7 @@ const ColorSwatchInput: React.FC<{
   value: string;
   onChange: (hex: string) => void;
 }> = ({ label, value, onChange }) => (
-  <label className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
-    <span>{label}</span>
-    <span className="flex items-center gap-2 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2 py-1">
-      <input
-        type="color"
-        value={value.startsWith('#') ? value : '#ffffff'}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-5 h-5 rounded border-0 bg-transparent cursor-pointer p-0"
-      />
-      <span dir="ltr" className="font-mono text-xs text-[var(--text-primary)] uppercase">
-        {value.startsWith('#') ? value : '#FFFFFF'}
-      </span>
-    </span>
-  </label>
+  <ColorPickerField label={label} value={value} onChange={onChange} />
 );
 
 export const StylePanel: React.FC<StylePanelProps> = ({
