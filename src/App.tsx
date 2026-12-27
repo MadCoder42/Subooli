@@ -72,8 +72,42 @@ interface ToastItem {
   tone: 'info' | 'success' | 'error';
 }
 
+interface HistorySnapshot {
+  cues: SubtitleCue[];
+  style: SubtitleStyle;
+  aspectRatio: AspectRatioMode;
+  fitMode: VideoFitMode;
+}
+
 const THEME_STORAGE_KEY = 'subooli_theme_v1';
 const STYLE_STORAGE_KEY = 'subooli_style_v1';
+const MAX_HISTORY_ENTRIES = 50;
+const COALESCE_WINDOW_MS = 450;
+
+const CONTINUOUS_STYLE_KEYS = new Set<keyof SubtitleStyle>([
+  'posX',
+  'posY',
+  'fontSize',
+  'maxWordsPerLine',
+  'lineHeight',
+  'upcomingOpacity',
+  'popScale',
+  'activePillRadius',
+  'activePillPaddingX',
+  'activePillPaddingY',
+  'boxBgOpacity',
+  'boxBgRadius',
+  'boxBgPaddingX',
+  'boxBgPaddingY',
+  'strokeWidth',
+  'shadowBlur',
+  'textColor',
+  'activeWordColor',
+  'activePillColor',
+  'boxBgColor',
+  'strokeColor',
+  'shadowColor',
+]);
 
 function loadInitialTheme(): ThemeMode {
   try {
@@ -236,6 +270,10 @@ export function App() {
     activeCheckpoint
   );
   activeCheckpointRef.current = activeCheckpoint;
+  const cuesRef = useRef<SubtitleCue[]>(cues);
+  cuesRef.current = cues;
+  const styleRef = useRef<SubtitleStyle>(style);
+  styleRef.current = style;
   const aspectRatioRef = useRef<AspectRatioMode>(aspectRatio);
   aspectRatioRef.current = aspectRatio;
   const fitModeRef = useRef<VideoFitMode>(fitMode);
@@ -246,6 +284,87 @@ export function App() {
   genConfigRef.current = genConfig;
   const langRef = useRef(lang);
   langRef.current = lang;
+
+  // Ref-backed Undo/Redo history stack (max 50 entries, smart 450ms coalescing)
+  const historyRef = useRef<{
+    past: HistorySnapshot[];
+    future: HistorySnapshot[];
+    lastCategory: string | null;
+    lastRecordedAt: number;
+  }>({
+    past: [],
+    future: [],
+    lastCategory: null,
+    lastRecordedAt: 0,
+  });
+  const [historyFlags, setHistoryFlags] = useState<{
+    canUndo: boolean;
+    canRedo: boolean;
+  }>({ canUndo: false, canRedo: false });
+
+  const syncHistoryFlags = useCallback(() => {
+    const nextUndo = historyRef.current.past.length > 0;
+    const nextRedo = historyRef.current.future.length > 0;
+    setHistoryFlags((prev) =>
+      prev.canUndo === nextUndo && prev.canRedo === nextRedo
+        ? prev
+        : { canUndo: nextUndo, canRedo: nextRedo }
+    );
+  }, []);
+
+  const captureSnapshot = useCallback(
+    (): HistorySnapshot => ({
+      cues: cuesRef.current.map((c) => ({
+        ...c,
+        words: c.words.map((w) => ({ ...w })),
+      })),
+      style: { ...styleRef.current },
+      aspectRatio: aspectRatioRef.current,
+      fitMode: fitModeRef.current,
+    }),
+    []
+  );
+
+  const recordHistory = useCallback(
+    (coalesceKey?: string) => {
+      const h = historyRef.current;
+      const now = Date.now();
+
+      if (
+        coalesceKey &&
+        h.lastCategory === coalesceKey &&
+        now - h.lastRecordedAt < COALESCE_WINDOW_MS &&
+        h.past.length > 0
+      ) {
+        h.lastRecordedAt = now;
+        if (h.future.length > 0) {
+          h.future = [];
+          syncHistoryFlags();
+        }
+        return;
+      }
+
+      h.past.push(captureSnapshot());
+      if (h.past.length > MAX_HISTORY_ENTRIES) {
+        h.past.shift();
+      }
+      h.future = [];
+      h.lastCategory = coalesceKey ?? null;
+      h.lastRecordedAt = now;
+      syncHistoryFlags();
+    },
+    [captureSnapshot, syncHistoryFlags]
+  );
+
+  const clearHistory = useCallback(() => {
+    historyRef.current = {
+      past: [],
+      future: [],
+      lastCategory: null,
+      lastRecordedAt: 0,
+    };
+    syncHistoryFlags();
+  }, [syncHistoryFlags]);
 
   const cacheSaveTimerRef = useRef<number | null>(null);
   const pendingCuesSaveRef = useRef<{
@@ -423,7 +542,82 @@ export function App() {
     setSeekTrigger((prev) => ({ time: safe, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
 
-  // Keyboard shortcuts (Space: play/pause, Left/Right: -/+ 2s)
+  // Schedule debounced cache sync for cue / layout edits (including Undo/Redo)
+  const scheduleCacheSync = useCallback(
+    (nextCues: SubtitleCue[]) => {
+      const targetFp =
+        videoFingerprintRef.current ??
+        activeCacheEntryRef.current?.fingerprint ??
+        null;
+      if (!targetFp) return;
+
+      if (activeCacheEntryRef.current?.fingerprint === targetFp) {
+        setActiveCacheEntry((prev) =>
+          prev ? { ...prev, cues: nextCues, updatedAt: Date.now() } : prev
+        );
+      }
+
+      pendingCuesSaveRef.current = { fingerprint: targetFp, cues: nextCues };
+      if (cacheSaveTimerRef.current !== null) {
+        window.clearTimeout(cacheSaveTimerRef.current);
+      }
+      cacheSaveTimerRef.current = window.setTimeout(() => {
+        flushPendingCacheSave();
+      }, 250);
+    },
+    [flushPendingCacheSave]
+  );
+
+  const applyHistorySnapshot = useCallback(
+    (snap: HistorySnapshot) => {
+      cuesRef.current = snap.cues;
+      styleRef.current = snap.style;
+      aspectRatioRef.current = snap.aspectRatio;
+      fitModeRef.current = snap.fitMode;
+
+      setCues(snap.cues);
+      setHasCustomCues(true);
+      setStyle(snap.style);
+      setAspectRatio(snap.aspectRatio);
+      setFitMode(snap.fitMode);
+      setGenConfig((prev) => ({
+        ...prev,
+        maxWordsPerLine: snap.style.maxWordsPerLine,
+      }));
+      scheduleCacheSync(snap.cues);
+    },
+    [scheduleCacheSync]
+  );
+
+  const handleUndo = useCallback(() => {
+    const h = historyRef.current;
+    if (h.past.length === 0) return;
+    const previous = h.past.pop()!;
+    h.future.push(captureSnapshot());
+    if (h.future.length > MAX_HISTORY_ENTRIES) {
+      h.future.shift();
+    }
+    h.lastCategory = null;
+    h.lastRecordedAt = 0;
+    applyHistorySnapshot(previous);
+    syncHistoryFlags();
+  }, [captureSnapshot, applyHistorySnapshot, syncHistoryFlags]);
+
+  const handleRedo = useCallback(() => {
+    const h = historyRef.current;
+    if (h.future.length === 0) return;
+    const next = h.future.pop()!;
+    h.past.push(captureSnapshot());
+    if (h.past.length > MAX_HISTORY_ENTRIES) {
+      h.past.shift();
+    }
+    h.lastCategory = null;
+    h.lastRecordedAt = 0;
+    applyHistorySnapshot(next);
+    syncHistoryFlags();
+  }, [captureSnapshot, applyHistorySnapshot, syncHistoryFlags]);
+
+  // Keyboard shortcuts (Ctrl/Cmd+Z Undo, Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y Redo, Space play/pause, Left/Right -/+ 2s)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -438,6 +632,25 @@ export function App() {
       }
       if (showApiModal || showExportModal) return;
 
+      if (e.ctrlKey || e.metaKey) {
+        const isZ = e.code === 'KeyZ' || e.key.toLowerCase() === 'z';
+        const isY = e.code === 'KeyY' || e.key.toLowerCase() === 'y';
+        if (isZ) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            handleRedo();
+          } else {
+            handleUndo();
+          }
+          return;
+        }
+        if (isY && !e.shiftKey) {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         setIsPlaying((p) => !p);
@@ -451,12 +664,20 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showApiModal, showExportModal, videoDuration, handleSeekTo]);
+  }, [
+    showApiModal,
+    showExportModal,
+    videoDuration,
+    handleSeekTo,
+    handleUndo,
+    handleRedo,
+  ]);
 
   // Upload video handler with automatic fingerprint lookup & subtitle/checkpoint restore
   const handleVideoUpload = useCallback(
     async (file: File) => {
       flushPendingCacheSave();
+      clearHistory();
       const seq = ++uploadSeqRef.current;
 
       const nextUrl = URL.createObjectURL(file);
@@ -530,7 +751,7 @@ export function App() {
         );
       }
     },
-    [flushPendingCacheSave, notify]
+    [flushPendingCacheSave, clearHistory, notify]
   );
 
   // Auto-detect orientation when video metadata loads
@@ -544,15 +765,70 @@ export function App() {
     []
   );
 
-  const handlePatchStyle = useCallback((patch: Partial<SubtitleStyle>) => {
-    setStyle((prev) => ({ ...prev, ...patch }));
-    if (patch.maxWordsPerLine !== undefined) {
+  const handleAspectRatioChange = useCallback(
+    (next: AspectRatioMode) => {
+      if (next === aspectRatioRef.current) return;
+      recordHistory();
+      aspectRatioRef.current = next;
+      setAspectRatio(next);
+      scheduleCacheSync(cuesRef.current);
+    },
+    [recordHistory, scheduleCacheSync]
+  );
+
+  const handleFitModeChange = useCallback(
+    (next: VideoFitMode) => {
+      if (next === fitModeRef.current) return;
+      recordHistory();
+      fitModeRef.current = next;
+      setFitMode(next);
+      scheduleCacheSync(cuesRef.current);
+    },
+    [recordHistory, scheduleCacheSync]
+  );
+
+  const handleStyleChange = useCallback(
+    (next: SubtitleStyle) => {
+      recordHistory();
+      styleRef.current = next;
+      setStyle(next);
       setGenConfig((prev) => ({
         ...prev,
-        maxWordsPerLine: patch.maxWordsPerLine!,
+        maxWordsPerLine: next.maxWordsPerLine,
       }));
-    }
-  }, []);
+    },
+    [recordHistory]
+  );
+
+  const handlePatchStyle = useCallback(
+    (patch: Partial<SubtitleStyle>) => {
+      const keys = Object.keys(patch) as Array<keyof SubtitleStyle>;
+      const isPositionOnly =
+        keys.length > 0 && keys.every((k) => k === 'posX' || k === 'posY');
+      const isContinuous =
+        keys.length > 0 && keys.every((k) => CONTINUOUS_STYLE_KEYS.has(k));
+
+      const coalesceKey = isPositionOnly
+        ? 'style:position'
+        : isContinuous
+          ? `style:${keys.slice().sort().join(',')}`
+          : undefined;
+
+      recordHistory(coalesceKey);
+      setStyle((prev) => {
+        const next = { ...prev, ...patch };
+        styleRef.current = next;
+        return next;
+      });
+      if (patch.maxWordsPerLine !== undefined) {
+        setGenConfig((prev) => ({
+          ...prev,
+          maxWordsPerLine: patch.maxWordsPerLine!,
+        }));
+      }
+    },
+    [recordHistory]
+  );
 
   const handlePositionChange = useCallback(
     (posX: number, posY: number) => {
@@ -575,34 +851,26 @@ export function App() {
   // Persist manual cue edits (word text, timings, split, merge, add/delete) with 250ms debounce
   const handleCuesChange = useCallback(
     (nextCues: SubtitleCue[]) => {
+      const prevCues = cuesRef.current;
+      const sameStructure =
+        prevCues.length === nextCues.length &&
+        prevCues.every(
+          (c, i) =>
+            c.id === nextCues[i].id && c.words.length === nextCues[i].words.length
+        );
+      recordHistory(sameStructure ? 'cues:edit' : undefined);
+
+      cuesRef.current = nextCues;
       setHasCustomCues(true);
       setCues(nextCues);
-
-      const targetFp =
-        videoFingerprintRef.current ??
-        activeCacheEntryRef.current?.fingerprint ??
-        null;
-      if (!targetFp) return;
-
-      if (activeCacheEntryRef.current?.fingerprint === targetFp) {
-        setActiveCacheEntry((prev) =>
-          prev ? { ...prev, cues: nextCues, updatedAt: Date.now() } : prev
-        );
-      }
-
-      pendingCuesSaveRef.current = { fingerprint: targetFp, cues: nextCues };
-      if (cacheSaveTimerRef.current !== null) {
-        window.clearTimeout(cacheSaveTimerRef.current);
-      }
-      cacheSaveTimerRef.current = window.setTimeout(() => {
-        flushPendingCacheSave();
-      }, 250);
+      scheduleCacheSync(nextCues);
     },
-    [flushPendingCacheSave]
+    [recordHistory, scheduleCacheSync]
   );
 
   // Clear cached subtitles & checkpoint for active entry
   const handleClearCache = useCallback(() => {
+    recordHistory();
     if (cacheSaveTimerRef.current !== null) {
       window.clearTimeout(cacheSaveTimerRef.current);
       cacheSaveTimerRef.current = null;
@@ -618,9 +886,13 @@ export function App() {
     setGenError(null);
     setHasCustomCues(false);
     if (videoFileRef.current) {
+      cuesRef.current = [];
       setCues([]);
     } else {
-      setCues(langRef.current === 'fa' ? DEMO_CUES_FA : DEMO_CUES_EN);
+      const fallbackDemo =
+        langRef.current === 'fa' ? DEMO_CUES_FA : DEMO_CUES_EN;
+      cuesRef.current = fallbackDemo;
+      setCues(fallbackDemo);
       setVideoDuration(8);
     }
     notify(
@@ -629,7 +901,7 @@ export function App() {
         : 'Subtitle cache cleared',
       'info'
     );
-  }, [notify]);
+  }, [recordHistory, notify]);
 
   const handleCancelGenerate = useCallback(() => {
     genAbortRef.current?.abort();
@@ -718,6 +990,7 @@ export function App() {
     setGenProgress({ stage: 'extracting', progress: 0.05 });
 
     let succeeded = false;
+    let recordedGenerationHistory = false;
 
     try {
       const result = await transcribeVideoWithGemini(
@@ -733,6 +1006,11 @@ export function App() {
           resumeCheckpoint: matchingCheckpoint,
           signal: controller.signal,
           onChunkComplete: (checkpoint, partialCues) => {
+            if (!recordedGenerationHistory) {
+              recordHistory();
+              recordedGenerationHistory = true;
+            }
+            cuesRef.current = partialCues;
             setHasCustomCues(true);
             setCues(partialCues);
             const incomplete = getIncompleteCheckpoint(checkpoint);
@@ -748,7 +1026,12 @@ export function App() {
         }
       );
 
+      if (!recordedGenerationHistory) {
+        recordHistory();
+        recordedGenerationHistory = true;
+      }
       succeeded = true;
+      cuesRef.current = result.cues;
       setHasCustomCues(true);
       setCues(result.cues);
       setActiveCheckpoint(null);
@@ -915,12 +1198,16 @@ export function App() {
       {/* Compact Studio Header */}
       <Header
         aspectRatio={aspectRatio}
-        onAspectRatioChange={setAspectRatio}
+        onAspectRatioChange={handleAspectRatioChange}
         theme={theme}
         onToggleTheme={handleToggleTheme}
         apiKeys={apiKeys}
         onOpenApiModal={handleOpenApiModal}
         onOpenExportModal={handleOpenExportModal}
+        canUndo={historyFlags.canUndo}
+        canRedo={historyFlags.canRedo}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         hasCues={cues.length > 0}
         hasVideo={Boolean(videoFile)}
       />
@@ -945,7 +1232,7 @@ export function App() {
           onVideoMetadata={handleVideoMetadata}
           onTimeUpdate={handleTimeUpdate}
           onPlayingChange={setIsPlaying}
-          onFitModeChange={setFitMode}
+          onFitModeChange={handleFitModeChange}
           onToggleSafeZone={handleToggleSafeZone}
           onPositionChange={handlePositionChange}
         />
@@ -1127,7 +1414,7 @@ export function App() {
               <StylePanel
                 style={style}
                 customFonts={customFonts}
-                onStyleChange={setStyle}
+                onStyleChange={handleStyleChange}
                 onPatchStyle={handlePatchStyle}
               />
             )}
