@@ -150,6 +150,7 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isDragOverFile, setIsDragOverFile] = useState(false);
   const [isDraggingSub, setIsDraggingSub] = useState(false);
+  const [isHoveringSub, setIsHoveringSub] = useState(false);
   const [snapGuides, setSnapGuides] = useState<{
     centerX: boolean;
     centerY: boolean;
@@ -365,7 +366,14 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
     width: number;
     height: number;
   } | null>(null);
-  const dragOffsetRef = useRef<{ dx: number; dy: number } | null>(null);
+  const dragCandidateRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    dx: number;
+    dy: number;
+    active: boolean;
+  } | null>(null);
 
   const demoTimeRef = useRef(liveTimeRef.current || 0);
   const lastFrameTsRef = useRef<number | null>(null);
@@ -671,7 +679,7 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
     handleFileSelected(file);
   };
 
-  // Direct Drag Positioning on Canvas (disabled in fullscreen; tap toggles playback bar instead)
+  // Direct Drag Positioning on Canvas (strictly when pressing & dragging >= 6px on subtitle bounds)
   const getNormalizedCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
@@ -682,54 +690,79 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
     return { nx, ny };
   };
 
+  const isPointerOverSubtitle = (clientX: number, clientY: number): boolean => {
+    const canvas = canvasRef.current;
+    const bounds = boundsRef.current;
+    if (!canvas || !bounds) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+
+    const scaleX = rect.width / canvasWidth;
+    const scaleY = rect.height / canvasHeight;
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    const padPx = 12;
+
+    return (
+      px >= bounds.x * scaleX - padPx &&
+      px <= (bounds.x + bounds.width) * scaleX + padPx &&
+      py >= bounds.y * scaleY - padPx &&
+      py <= (bounds.y + bounds.height) * scaleY + padPx
+    );
+  };
+
   const handleCanvasPointerDown = (
     e: React.PointerEvent<HTMLCanvasElement>
   ) => {
     if (isFullscreen) return;
+    if (!isPointerOverSubtitle(e.clientX, e.clientY)) return;
+
     const coords = getNormalizedCoords(e);
     if (!coords) return;
 
-    const dx = coords.nx - style.posX;
-    const dy = coords.ny - style.posY;
-    const bounds = boundsRef.current;
+    dragCandidateRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      dx: coords.nx - style.posX,
+      dy: coords.ny - style.posY,
+      active: false,
+    };
 
-    let hitSubtitle = false;
-    if (bounds) {
-      const bx1 = bounds.x / canvasWidth - 0.06;
-      const bx2 = (bounds.x + bounds.width) / canvasWidth + 0.06;
-      const by1 = bounds.y / canvasHeight - 0.06;
-      const by2 = (bounds.y + bounds.height) / canvasHeight + 0.06;
-      hitSubtitle =
-        coords.nx >= bx1 &&
-        coords.nx <= bx2 &&
-        coords.ny >= by1 &&
-        coords.ny <= by2;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events
     }
-
-    if (hitSubtitle) {
-      dragOffsetRef.current = { dx, dy };
-    } else {
-      dragOffsetRef.current = { dx: 0, dy: 0 };
-      onPositionChange(
-        Math.max(0.1, Math.min(0.9, coords.nx)),
-        Math.max(0.08, Math.min(0.92, coords.ny))
-      );
-    }
-
-    setIsDraggingSub(true);
-    e.currentTarget.setPointerCapture(e.pointerId);
   };
 
   const handleCanvasPointerMove = (
     e: React.PointerEvent<HTMLCanvasElement>
   ) => {
-    if (isFullscreen || !isDraggingSub) return;
+    if (isFullscreen) return;
+
+    const drag = dragCandidateRef.current;
+    if (!drag) {
+      const over = isPointerOverSubtitle(e.clientX, e.clientY);
+      setIsHoveringSub((prev) => (prev === over ? prev : over));
+      return;
+    }
+
+    if (!drag.active) {
+      const dist = Math.hypot(
+        e.clientX - drag.startClientX,
+        e.clientY - drag.startClientY
+      );
+      if (dist < 6) return;
+      drag.active = true;
+      setIsDraggingSub(true);
+    }
+
     const coords = getNormalizedCoords(e);
     if (!coords) return;
 
-    const offset = dragOffsetRef.current || { dx: 0, dy: 0 };
-    let nextX = Math.max(0.1, Math.min(0.9, coords.nx - offset.dx));
-    let nextY = Math.max(0.08, Math.min(0.92, coords.ny - offset.dy));
+    let nextX = Math.max(0.1, Math.min(0.9, coords.nx - drag.dx));
+    let nextY = Math.max(0.08, Math.min(0.92, coords.ny - drag.dy));
 
     const snapX = Math.abs(nextX - 0.5) < 0.022;
     const snapY = Math.abs(nextY - 0.5) < 0.022;
@@ -742,12 +775,24 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDraggingSub) return;
-    setIsDraggingSub(false);
-    setSnapGuides({ centerX: false, centerY: false });
-    dragOffsetRef.current = null;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    const drag = dragCandidateRef.current;
+    dragCandidateRef.current = null;
+    if (drag?.active || isDraggingSub) {
+      setIsDraggingSub(false);
+      setSnapGuides({ centerX: false, centerY: false });
+    }
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCanvasPointerLeave = () => {
+    if (!dragCandidateRef.current) {
+      setIsHoveringSub(false);
     }
   };
 
@@ -1014,12 +1059,15 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
               onPointerMove={handleCanvasPointerMove}
               onPointerUp={handleCanvasPointerUp}
               onPointerCancel={handleCanvasPointerUp}
+              onPointerLeave={handleCanvasPointerLeave}
               className={`absolute inset-0 w-full h-full z-10 touch-none ${
                 isFullscreen
                   ? 'cursor-pointer'
                   : isDraggingSub
                     ? 'cursor-grabbing'
-                    : 'cursor-grab'
+                    : isHoveringSub
+                      ? 'cursor-grab'
+                      : 'cursor-default'
               }`}
             />
 

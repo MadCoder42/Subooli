@@ -7,8 +7,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Info,
-  ChevronDown,
-  ChevronUp,
 } from 'lucide-react';
 import { useI18n } from './i18n/LanguageContext';
 import { Header } from './components/Header';
@@ -1277,84 +1275,47 @@ export function App() {
             />
           </div>
 
-          {/* 4-Tab Bar + Mobile Minimize/Expand Toggle */}
-          <div
-            className={`shrink-0 flex items-stretch bg-[var(--bg-surface)] ${
+          {/* Full-Width 4-Tab Bar */}
+          <nav
+            aria-label={isFa ? 'ابزارهای استودیو' : 'Studio Inspector Tabs'}
+            className={`shrink-0 w-full grid grid-cols-4 bg-[var(--bg-surface)] ${
               isMobilePanelMinimized
                 ? 'border-b-0 lg:border-b lg:border-[var(--border-subtle)]'
                 : 'border-b border-[var(--border-subtle)]'
             }`}
           >
-            <nav
-              aria-label={isFa ? 'ابزارهای استودیو' : 'Studio Inspector Tabs'}
-              className="flex-1 min-w-0 grid grid-cols-4"
-            >
-              {tabs.map((tab) => {
-                const Icon = tab.icon;
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => handleTabClick(tab.id)}
-                    aria-current={isActive ? 'page' : undefined}
-                    className={`relative h-11 px-1 flex items-center justify-center gap-1 sm:gap-1.5 text-xs font-semibold cursor-pointer transition-[color,background-color] duration-150 ${
-                      isActive
-                        ? isMobilePanelMinimized
-                          ? 'text-[var(--text-primary)] lg:text-[var(--accent)] lg:bg-[var(--accent-soft)]/35'
-                          : 'text-[var(--accent)] bg-[var(--accent-soft)]/35'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/50'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">
-                      {isFa ? tab.labelFa : tab.labelEn}
-                    </span>
-                    {isActive && (
-                      <span
-                        className={`absolute bottom-0 inset-x-2.5 h-0.5 rounded-full bg-[var(--accent)] ${
-                          isMobilePanelMinimized ? 'hidden lg:block' : 'block'
-                        }`}
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {/* Mobile-only Minimize / Expand Chevron Button */}
-            <button
-              type="button"
-              data-mobile-panel-toggle="true"
-              onClick={() => setIsMobilePanelMinimized((v) => !v)}
-              aria-expanded={!isMobilePanelMinimized}
-              aria-label={
-                isMobilePanelMinimized
-                  ? isFa
-                    ? 'باز کردن تنظیمات'
-                    : 'Expand settings'
-                  : isFa
-                    ? 'کوچک کردن تنظیمات'
-                    : 'Minimize settings'
-              }
-              title={
-                isMobilePanelMinimized
-                  ? isFa
-                    ? 'باز کردن تنظیمات'
-                    : 'Expand settings'
-                  : isFa
-                    ? 'کوچک کردن تنظیمات'
-                    : 'Minimize settings'
-              }
-              className="lg:hidden shrink-0 w-10 h-11 flex items-center justify-center border-s border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/60 cursor-pointer transition-[background-color,color,transform] duration-150"
-            >
-              {isMobilePanelMinimized ? (
-                <ChevronUp className="w-4 h-4" />
-              ) : (
-                <ChevronDown className="w-4 h-4" />
-              )}
-            </button>
-          </div>
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleTabClick(tab.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative h-11 px-1.5 flex items-center justify-center gap-1 sm:gap-1.5 text-xs font-semibold cursor-pointer transition-[color,background-color] duration-150 ${
+                    isActive
+                      ? isMobilePanelMinimized
+                        ? 'text-[var(--text-primary)] lg:text-[var(--accent)] lg:bg-[var(--accent-soft)]/35'
+                        : 'text-[var(--accent)] bg-[var(--accent-soft)]/35'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/50'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {isFa ? tab.labelFa : tab.labelEn}
+                  </span>
+                  {isActive && (
+                    <span
+                      className={`absolute bottom-0 inset-x-2.5 h-0.5 rounded-full bg-[var(--accent)] ${
+                        isMobilePanelMinimized ? 'hidden lg:block' : 'block'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
 
           {/* Tab Panel Content (collapsed on mobile when minimized, always visible on desktop) */}
           <div
