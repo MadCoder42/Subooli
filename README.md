@@ -4,63 +4,62 @@
 
 # Subooli
 
-**AI Word-by-Word Animated Video Subtitle Studio for Web & Cloudflare Workers**
+**AI Word-by-Word Animated Video Subtitle Studio for Web (Cloudflare Workers) & Native Android (Kotlin)**
 
-English | [فارسی](./README.fa.md) · [Android App (Kotlin)](./Android/README.md)
+English | [فارسی](./README.fa.md)
 
 </div>
 
 ---
 
-**Subooli** is a fast, privacy-first web studio for generating, styling, editing, and burning animated word-by-word subtitles into vertical (`9:16`) and horizontal (`16:9`) videos directly in the browser. Powered by Google AI Studio Gemini models through a stateless Cloudflare Worker proxy, Subooli handles Persian (RTL) and English/multilingual (LTR) captions with TikTok/Reels-grade motion presets and hardware-accelerated client-side MP4 export.
+**Subooli** is a fast, privacy-first repository containing both a **Web / Cloudflare Workers Studio** at the repository root (`./`) and a **Native Android Kotlin App** (`Android/`) for generating, styling, editing, and burning animated word-by-word subtitles into vertical (`9:16`) and horizontal (`16:9`) videos. Powered by Google AI Studio Gemini models, Subooli delivers crisp Persian (RTL) and English/multilingual (LTR) captions, TikTok/Reels-grade motion presets, resilient multi-key API routing, and hardware-accelerated MP4 export on both platforms.
+
+## Repository Layout
+
+| Directory | Platform | Highlights |
+| --- | --- | --- |
+| `./` (`src/`, `worker/`) | Web App + Cloudflare Workers | React 19, TypeScript, Vite 6, Tailwind CSS v4, `mediabunny` + WebCodecs MP4 export, stateless Cloudflare Worker proxy |
+| [`Android/`](./Android) | Native Android (`com.subooli.app`) | Kotlin 2.1, Jetpack Compose + Material 3, Media3 `ExoPlayer` & `Transformer`, `AndroidKeyStore` AES-GCM, Gallery save & Share Sheet |
 
 ---
 
-## Key Features
+## Shared Core Capabilities
 
-### Stateless Cloudflare Worker Proxy & Multi-Key API Pool
-- **Zero Server Storage**: Your Gemini API keys live strictly in browser `localStorage` and are sent per request over HTTPS (`x-gemini-api-key`) through a stateless Cloudflare Worker (`/api/models`, `/api/transcribe`, `/api/test-key`, `/api/health`). Keys are never logged or persisted on the server.
-- **Sequential Fallback & Round-Robin**: Add single keys or bulk-import multiple keys (`Label: AIza...`, `Label | AIza...`, or one key per line). Automatically routes around rate limits (`429`) with configurable per-key cooldowns and skips invalid keys (`401`/`403`).
-- **Health Tester & Auto-Retry**: Test individual keys or the entire pool with latency measurements. Transient failures (`429`, `500`, `502`, `503`, `504`, `408`, network errors) automatically retry across up to 3 exponential backoff rounds (`2s -> 4s -> 8s`) with a live countdown and instant Cancel button.
+### Multi-Key Gemini AI Pool & Auto-Retry
+- **Zero-Trust Key Ownership**: Keys are never stored on any server. On Web, keys stay strictly in browser `localStorage` and pass per-request via `x-gemini-api-key` through the stateless Cloudflare Worker. On Android, keys are encrypted locally using `AndroidKeyStore` (`AES/GCM/NoPadding`) and route either **Direct** to Google AI Studio (`generativelanguage.googleapis.com`) or through your own **Cloudflare Worker proxy URL**.
+- **Sequential Fallback & Round-Robin**: Supports single and multi-line bulk import (`Label: AIza...`, `Label | AIza...`, or raw keys), individual/batch health testing with latency, automatic `429` cooldown recovery, and invalid key (`401`/`403`) skipping.
+- **3-Round Exponential Backoff Auto-Retry**: Transient failures (`429`, `500`, `502`, `503`, `504`, `408`, network drops) automatically retry across up to 3 rounds (`2s -> 4s -> 8s`) with a live countdown and instant Cancel button.
 
-### AI Word-by-Word Transcription & Translation
-- **Flexible Gemini Model Selection**: Defaults to `gemini-4-helium`, supports live **Fetch Models** directly from Google AI Studio, and allows entering any custom model ID.
-- **Verbatim & Tone-Aware Translation**: Generate exact verbatim captions in the spoken language or translate word-by-word into another language with **Colloquial** (conversational) or **Formal** tone control.
-- **60-Second Chunking & Resumable Checkpoints**: Audio is extracted client-side into 16 kHz mono WAV 60-second chunks. Every finished chunk appears live on screen and is saved as a checkpoint. If a later chunk fails or is cancelled (even across a page reload), resume cleanly from the next unfinished chunk without re-transcribing completed audio.
-- **Smart Browser Subtitle Cache**: Subtitles and checkpoints are cached locally using a fast content fingerprint (matching the video even if the file is renamed), surviving page reloads and persisting every manual edit automatically.
+### Word-by-Word Transcription, Translation & Resumable Checkpoints
+- **Flexible Gemini Models**: Defaults to `gemini-4-helium`, supports live **Fetch Models** discovery, and accepts any custom model ID.
+- **Verbatim & Tone-Aware Translation**: Transcribe verbatim in the spoken language or translate word-by-word with **Colloquial** (conversational) or **Formal** tone control.
+- **60-Second Chunking & Resumable Checkpoints**: Audio is extracted locally into 60-second 16 kHz mono WAV chunks. Every completed chunk renders immediately and saves a checkpoint so failed, cancelled, or reloaded sessions resume cleanly from the next chunk without re-transcribing completed audio.
+- **Content-Fingerprint Subtitle Cache**: Matches videos by a fast content fingerprint (re-attaching saved subtitles and checkpoints even if the file is renamed) and persists live manual edits automatically.
 
-### Studio Preview, Styling & Editor
-- **Smooth GPU Playback**: Uses native hardware-decoded `<video>` layered under a dirty-checked transparent 2D Canvas subtitle overlay (zero full-frame video copying during playback).
-- **5 Animation Presets**: `Pop Pill`, `Hormozi Bold`, `Karaoke Sweep` (RTL right-to-left & LTR left-to-right progressive fill), `Neon Glow`, and `Minimal Clean`.
-- **Interactive Word Editor**: Click any word token to seek, edit text, fine-tune start/end timestamps (`±0.05s`), add/delete words, split cues, merge cues, re-group line lengths, or run Find & Replace.
-- **Precision Controls**:
-  - Strict subtitle-only drag repositioning on the canvas with center snap guides and optional TikTok/Reels Safe-Zone guides.
-  - 50-step Undo / Redo (`Ctrl+Z` / `Ctrl+Shift+Z`, physical-key safe on Persian and non-Latin keyboard layouts).
-  - Custom desktop-style 2D HSV Color Picker (`RGB / HEX / HSL` + quick swatches) on both desktop and mobile.
-  - Custom `.ttf`, `.otf`, `.woff`, and `.woff2` fonts cached locally in IndexedDB alongside built-in Persian and Latin Google Fonts.
-  - `9:16` & `16:9` aspect ratios with `Cover`, `Fit`, and `Blur` framing modes.
-  - Mobile-friendly minimizable inspector drawer with a swipeable grab handle, clean Fullscreen cinema mode (3-second auto-hiding playback controls), bilingual Persian (`RTL`) & English (`LTR`) UI, and Dark / Light themes.
-
-### Client-Side MP4, SRT & VTT Export
-- **Hardware-Accelerated Sequential MP4 Pipeline**: Uses `mediabunny` + WebCodecs (`H.264 GPU -> WebCodecs CPU -> MediaRecorder` automatic fallback chain) with zero per-frame seeking.
-- **Original Fidelity & Lossless Audio**: Preserves exact source frame rate (e.g., `24 fps`, `23.976 fps`, `60 fps`), copies compatible audio tracks losslessly without re-encoding, supports resolutions up to 4K (`Original`, `1080p`, `720p`) and bitrate presets (`Match Original`, `High`, `Compact`), and displays detected source specs plus active engine telemetry before and during export.
-- **Subtitle Files**: One-click `.srt` and `.vtt` export at any time.
+### Creator Studio UX
+- **5 TikTok/Reels Animation Presets**: `Pop Pill`, `Hormozi Bold`, `Karaoke Sweep` (RTL right-to-left & LTR left-to-right progressive fill), `Neon Glow`, and `Minimal Clean`.
+- **Interactive Word Editor & 50-Step Undo/Redo**: Click/tap any word to seek, edit text, adjust start/end timestamps (`±0.05s`), add/delete words, split or merge cues, re-group lines, or run Find & Replace. Supports coalesced 50-step Undo/Redo (including Persian-keyboard-safe `Ctrl+Z` / `Ctrl+Shift+Z` on Web).
+- **Precision Styling & Custom Fonts**:
+  - Custom 2D HSV Color Picker (`RGB / HEX / HSL` + quick swatches) on desktop and mobile.
+  - Custom font cache (`.ttf/.otf/.woff/.woff2` in IndexedDB on Web; `.ttf/.otf` in `filesDir/fonts/` on Android) with live Persian + English previews.
+  - Strict subtitle-only drag repositioning with center snap guides and TikTok/Reels Safe-Zone overlay.
+  - `9:16` & `16:9` aspect ratios (`Cover`, `Fit`, `Blur`), mobile swipeable grab-handle minimizable inspector panel, clean Fullscreen cinema mode (3-second auto-hiding playback bar), bilingual **Persian (RTL, default)** & **English (LTR)** UI, and **Dark / Light** themes.
 
 ---
 
-## Tech Stack
+## Web App & Cloudflare Workers (Repository Root)
 
-| Layer | Technologies |
-| --- | --- |
-| Frontend | React 19, TypeScript, Vite 6, Tailwind CSS v4, Lucide Icons |
-| Media & Export | `mediabunny`, WebCodecs API (`VideoDecoder` / `VideoEncoder`), `mp4-muxer`, HTML5 Canvas 2D, Web Audio API |
-| Edge Backend | Cloudflare Workers (`@cloudflare/vite-plugin`, Wrangler 4) |
-| Storage | `localStorage` (API keys, settings, subtitle cache), IndexedDB (custom fonts) |
-| Testing | Vitest 3 |
+### Platform-Specific Highlights
+- **Stateless Cloudflare Worker Proxy (`worker/index.ts`)**: Exposes `/api/health`, `/api/models`, `/api/test-key`, and `/api/transcribe` while serving the compiled SPA from `ASSETS`.
+- **Smooth GPU Playback**: Native hardware-decoded `<video>` underneath a dirty-checked transparent 2D Canvas subtitle overlay.
+- **Client-Side MP4, SRT & VTT Export**: Sequential `mediabunny` + WebCodecs pipeline (`H.264 GPU -> WebCodecs CPU -> MediaRecorder` automatic fallback chain) with zero per-frame seeking, lossless audio passthrough, exact original FPS preservation, resolution up to 4K (`Original`, `1080p`, `720p`), quality presets (`Match Original`, `High`, `Compact`), source video specs inspection, active engine diagnostics, and instant `.srt` / `.vtt` downloads.
 
----
+### Tech Stack (Web)
+- **Frontend**: React 19, TypeScript, Vite 6, Tailwind CSS v4, Lucide Icons
+- **Media**: `mediabunny`, WebCodecs API, `mp4-muxer`, Canvas 2D, Web Audio API
+- **Edge & Testing**: Cloudflare Workers (`@cloudflare/vite-plugin`, Wrangler 4), Vitest 3
 
-## Project Structure
+### Project Structure (Web)
 
 ```text
 Subooli/
@@ -72,49 +71,21 @@ Subooli/
 │   ├── main.tsx                      # React 19 entry point
 │   ├── App.tsx                       # Studio state, Undo/Redo, cache sync & responsive layout
 │   ├── index.css                     # Tailwind v4 + dark/light semantic tokens & animations
-│   ├── types/
-│   │   └── subtitle.ts               # Shared TypeScript interfaces and types
-│   ├── services/
-│   │   ├── apiKeyPool.ts             # Multi-key routing (Fallback/Round-Robin) & backoff retry
-│   │   ├── audioExtractor.ts         # Client-side 16kHz mono WAV 60s chunk extractor
-│   │   ├── geminiService.ts          # Gemini model fetching, chunked transcription & resume
-│   │   ├── subtitleCache.ts          # Content-fingerprinted local subtitle & checkpoint cache
-│   │   └── fontStore.ts              # IndexedDB custom font loader & cache manager
-│   ├── engine/
-│   │   ├── presets.ts                # 5 animation presets & FA/EN live demo cues
-│   │   ├── subtitleRenderer.ts       # Proportional RTL/LTR Canvas 2D renderer & hit-testing
-│   │   ├── videoExporter.ts          # Sequential WebCodecs GPU/CPU + MediaRecorder MP4 exporter
-│   │   └── subtitleExporter.ts       # SRT & VTT generators and file download helpers
-│   ├── components/
-│   │   ├── Header.tsx                # Compact top bar (logo, aspect, lang, theme, keys, export)
-│   │   ├── BrandLogo.tsx             # Subooli geometric SVG mark & wordmark
-│   │   ├── VideoStage.tsx            # Native GPU video, transparent subtitle canvas & fullscreen
-│   │   ├── GeneratePanel.tsx         # AI model/mode/tone controls, retry countdown & resume UI
-│   │   ├── SubtitleEditorPanel.tsx   # Interactive word-token editor, timing & find/replace
-│   │   ├── StylePanel.tsx            # Presets, typography, pill/box/stroke/shadow styling
-│   │   ├── ColorPicker.tsx           # Custom 2D HSV + RGB/HEX/HSL color picker
-│   │   ├── FontsPanel.tsx            # Custom font uploader, cache meter & previews
-│   │   ├── ApiSettingsModal.tsx      # Key pool strategy, bulk import & health testing
-│   │   └── ExportModal.tsx           # Source specs, engine probe, MP4 & SRT/VTT export
-│   ├── i18n/
-│   │   ├── translations.ts           # Complete Persian (FA) & English (EN) copy
-│   │   └── LanguageContext.tsx       # RTL/LTR document direction & language persistence
-│   └── __tests__/                    # Vitest unit test suites (worker, pool, gemini, cache, export)
-├── Android/                          # Native Android Kotlin port (see Android/README.md)
+│   ├── types/subtitle.ts             # Shared TypeScript interfaces and types
+│   ├── services/                     # apiKeyPool, audioExtractor, geminiService, subtitleCache, fontStore
+│   ├── engine/                       # presets, subtitleRenderer, videoExporter, subtitleExporter
+│   ├── components/                   # Header, BrandLogo, VideoStage, Generate/Subtitles/Style/Fonts, ColorPicker, Modals
+│   ├── i18n/                         # translations.ts (FA/EN) & LanguageContext.tsx
+│   └── __tests__/                    # Vitest unit tests (worker, pool, gemini, cache, exporter)
+├── Android/                          # Native Android Kotlin app (see section below)
 ├── vite.config.ts
 ├── vitest.config.ts
 └── wrangler.jsonc
 ```
 
----
+### Local Development & Cloudflare Deployment
 
-## Quick Start & Local Development
-
-### Prerequisites
-- Node.js 20+ and npm
-- A Google AI Studio API key (free or paid tier)
-
-### Commands
+Run from the repository root:
 
 ```bash
 # Install dependencies
@@ -123,36 +94,73 @@ npm install
 # Start local dev server (Vite + Cloudflare Worker proxy)
 npm run dev
 
-# Type-check client and worker TypeScript
+# Type-check & run Vitest unit tests
 npm run typecheck
-
-# Run Vitest unit tests
 npm test
 
-# Build production client SPA + Cloudflare Worker bundle
+# Build production SPA + Cloudflare Worker bundle
 npm run build
-```
 
-Open the local URL printed by Vite (typically `http://localhost:5173`), click **API Keys** in the header, paste one or more Gemini API keys, drop a video onto the stage, and click **Generate Subtitles**.
-
----
-
-## Deploying to Cloudflare Workers
-
-Subooli builds into a single Cloudflare Worker with static SPA assets configured in `wrangler.jsonc`.
-
-```bash
-# Authenticate Wrangler with your Cloudflare account
+# Authenticate & deploy to Cloudflare Workers (no server secrets required)
 npx wrangler login
-
-# Build and deploy to Cloudflare Workers
 npm run deploy
 ```
 
-No server-side secrets or environment variables are required because user API keys are supplied per request from the browser and never stored on Cloudflare.
-
 ---
 
-## Native Android App
+## Native Android App (`Android/`)
 
-Looking for a native mobile experience with hardware Media3 ExoPlayer playback, Media3 Transformer MP4 export directly to your Gallery, and Android Keystore encryption? See the [Subooli Android README](./Android/README.md).
+### Platform-Specific Highlights
+- **60fps Hardware Playback (`Media3 ExoPlayer`)**: Native playback paired with a transparent Compose `Canvas` subtitle overlay using Android's HarfBuzz shaping for crisp Persian ligatures and custom fonts.
+- **Hardware MP4 Export (`Media3 Transformer`)**: Shares `SubtitleCanvasRenderer` via `BitmapOverlay` for pixel-identical output, copies original audio losslessly, supports up to 4K `Original` / `1080p` / `720p` and `Match Original` / `High` / `Compact` quality profiles, saves straight to Gallery (`Movies/Subooli` via `MediaStore`, `FileProvider` fallback on API 26-28), provides a one-tap Android **Share Sheet** (Instagram Reels, TikTok, Telegram), and exports `.srt` / `.vtt` via `CreateDocument`.
+- **Zero-FFmpeg Native Audio Extraction**: Uses `MediaExtractor` + `MediaCodec` to decode and resample audio into 60-second 16 kHz mono WAV chunks directly on-device.
+- **Hybrid API Routing**: Defaults to **Direct** Google AI Studio requests, with an optional toggle to route through your deployed **Cloudflare Worker URL**.
+
+### Tech Stack & Requirements (`Android/`)
+- **Language & UI**: Kotlin `2.1.10`, Jetpack Compose (BOM `2025.02.00`), Material 3
+- **Media & Networking**: Jetpack Media3 `1.5.1` (`ExoPlayer`, `Transformer`, `Effect`, `UI`), OkHttp `4.12.0`, Kotlinx Serialization `1.8.0`, Coroutines `1.10.1`
+- **Build Requirements**: AGP `8.8.2`, Gradle `8.11.1`, `minSdk = 26` (Android 8.0+), `compileSdk = 35`, `targetSdk = 35`, **JDK 17 or JDK 21** (Gradle 8.11.1 does not support JDK 25), and Android SDK Platform 35.
+
+### Project Structure (`Android/`)
+
+```text
+Android/app/src/main/java/com/subooli/app/
+├── MainActivity.kt                  # Edge-to-edge host, immersive fullscreen insets & back handling
+├── model/SubtitleModels.kt          # Serializable models for cues, styles, keys, checkpoints, cache
+├── data/                            # SecureKeyStorage, ApiKeyPoolManager, GeminiApiClient, SubtitleCacheRepository, CustomFontStore
+├── engine/                          # SubtitlePresets, SubtitleCanvasRenderer, NativeAudioExtractor, Media3VideoExporter, SubtitleFileExporter, ColorMath
+├── viewmodel/SubooliViewModel.kt    # Unified StateFlow, 50-step Undo/Redo, cache & export orchestration
+├── ui/
+│   ├── theme/SubooliTheme.kt        # Dark/Light palettes & RTL/LTR layout direction
+│   ├── StudioScreen.kt              # Adaptive portrait (swipeable sheet) & tablet/landscape layout
+│   └── components/                  # Header, BrandLogo, VideoStage, Tabs, ColorPickerDialog, Sheets
+└── i18n/Strings.kt                  # Complete Persian (FA) & English (EN) UI copy
+```
+
+### Build & Test (`Android/`)
+
+**Android Studio**: Open `Android/` in Android Studio (Ladybug or newer), set Gradle JDK to **JDK 17 or JDK 21**, sync Gradle, and run `app`.
+
+**Windows PowerShell**:
+```powershell
+cd Android
+$env:JAVA_HOME = "C:\Users\<you>\.jdks\jbr-21.0.11" # Must be JDK 17 or 21
+
+# Run JVM unit tests
+.\gradlew.bat testDebugUnitTest
+
+# Build debug APK
+.\gradlew.bat assembleDebug
+```
+
+**macOS / Linux**:
+```bash
+cd Android
+./gradlew testDebugUnitTest
+./gradlew assembleDebug
+```
+
+The compiled debug APK is generated at:
+```text
+Android/app/build/outputs/apk/debug/app-debug.apk
+```
