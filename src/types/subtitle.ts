@@ -185,10 +185,21 @@ export interface SourceVideoMetadata {
   fileSize: number;
 }
 
+export type ExportEngineKind = 'webcodecs-gpu' | 'webcodecs-cpu' | 'mediarecorder';
+
+export interface ExportCapabilities {
+  webCodecsAvailable: boolean;
+  h264Gpu: boolean;
+  h264Cpu: boolean;
+  recommendedEngine: ExportEngineKind;
+}
+
 export interface ExportProgress {
   phase: 'preparing' | 'rendering' | 'encoding' | 'finalizing' | 'done';
   progress: number;
   currentFrame: number;
   totalFrames: number;
   etaSeconds?: number;
+  engine?: ExportEngineKind;
+  fallbackReason?: string;
 }

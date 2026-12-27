@@ -5,6 +5,7 @@ import {
   FileText,
   Download,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Square,
   Info,
@@ -12,6 +13,8 @@ import {
 import { useI18n } from '../i18n/LanguageContext';
 import type {
   AspectRatioMode,
+  ExportCapabilities,
+  ExportEngineKind,
   ExportProgress,
   ExportQuality,
   ExportResolution,
@@ -23,6 +26,7 @@ import type {
 import {
   exportSubtitledVideo,
   inspectVideoMetadata,
+  probeExportCapabilities,
 } from '../engine/videoExporter';
 import {
   downloadBlob,
@@ -78,6 +82,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     null
   );
   const [isInspecting, setIsInspecting] = useState(false);
+  const [capabilities, setCapabilities] = useState<ExportCapabilities | null>(
+    null
+  );
+  const [lastExportResult, setLastExportResult] = useState<{
+    engine: ExportEngineKind;
+    fallbackReason?: string;
+  } | null>(null);
 
   const [isExporting, setIsExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
@@ -93,6 +104,22 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, isExporting, onClose]);
 
+  // Probe browser WebCodecs H.264 GPU/CPU capabilities when modal opens
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    probeExportCapabilities()
+      .then((caps) => {
+        if (!cancelled) setCapabilities(caps);
+      })
+      .catch(() => {
+        if (!cancelled) setCapabilities(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
   // Inspect source video metadata whenever modal opens with a video file
   useEffect(() => {
     if (!open || !videoFile) {
@@ -104,6 +131,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     let cancelled = false;
     setIsInspecting(true);
     setSourceMeta(null);
+    setLastExportResult(null);
 
     inspectVideoMetadata(videoFile)
       .then((meta) => {
@@ -131,11 +159,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     if (!videoFile) return;
     setIsExporting(true);
     setErrorMsg(null);
+    setLastExportResult(null);
     setProgress({
       phase: 'preparing',
       progress: 0,
       currentFrame: 0,
       totalFrames: 0,
+      engine: capabilities?.recommendedEngine,
     });
 
     const controller = new AbortController();
@@ -152,6 +182,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         quality,
         signal: controller.signal,
         onProgress: (p) => setProgress(p),
+      });
+
+      setLastExportResult({
+        engine: result.engine,
+        fallbackReason: result.fallbackReason,
       });
 
       downloadBlob(result.blob, `${baseName}-subooli.${result.extension}`);
@@ -204,6 +239,43 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         return isFa ? 'آماده دانلود!' : 'Complete!';
     }
   };
+
+  const engineLabel = (engine: ExportEngineKind) => {
+    switch (engine) {
+      case 'webcodecs-gpu':
+        return isFa
+          ? 'موتور خروجی: WebCodecs H.264 (GPU)'
+          : 'Engine: WebCodecs H.264 (GPU)';
+      case 'webcodecs-cpu':
+        return isFa
+          ? 'موتور خروجی: WebCodecs H.264 (CPU)'
+          : 'Engine: WebCodecs H.264 (CPU)';
+      case 'mediarecorder':
+        return isFa
+          ? 'موتور خروجی: MediaRecorder (جایگزین)'
+          : 'Engine: MediaRecorder (Fallback)';
+    }
+  };
+
+  const engineDotClass = (engine: ExportEngineKind) => {
+    switch (engine) {
+      case 'webcodecs-gpu':
+        return 'bg-[var(--success)]';
+      case 'webcodecs-cpu':
+        return 'bg-[var(--accent-2)]';
+      case 'mediarecorder':
+        return 'bg-[var(--warning)]';
+    }
+  };
+
+  const displayedEngine: ExportEngineKind | null =
+    progress?.engine ??
+    lastExportResult?.engine ??
+    capabilities?.recommendedEngine ??
+    null;
+
+  const displayedFallbackReason: string | undefined =
+    progress?.fallbackReason ?? lastExportResult?.fallbackReason;
 
   const fitLabel =
     fitMode === 'cover'
@@ -288,30 +360,52 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </span>
             </div>
 
-            {/* Minimal Source Video Specs Bar */}
-            {videoFile && (isInspecting || specParts.length > 0) && (
-              <div
-                data-source-specs="true"
-                className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs"
-              >
-                <span className="flex items-center gap-1.5 text-[var(--text-muted)] shrink-0">
-                  <Info className="w-3.5 h-3.5" />
-                  <span>{isFa ? 'ویدیوی اصلی' : 'Source'}</span>
-                </span>
-                {isInspecting ? (
-                  <span className="text-[var(--text-muted)] animate-pulse">
-                    {isFa ? 'در حال بررسی مشخصات...' : 'Inspecting source...'}
-                  </span>
-                ) : (
-                  <span
-                    dir="ltr"
-                    className="tabular-nums font-medium text-[var(--text-primary)] truncate"
+            {/* Source Video Specs + Engine Readiness Row */}
+            {(videoFile && (isInspecting || specParts.length > 0)) ||
+            displayedEngine ? (
+              <div className="space-y-1.5">
+                {videoFile && (isInspecting || specParts.length > 0) && (
+                  <div
+                    data-source-specs="true"
+                    className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs"
                   >
-                    {specParts.join(' · ')}
-                  </span>
+                    <span className="flex items-center gap-1.5 text-[var(--text-muted)] shrink-0">
+                      <Info className="w-3.5 h-3.5" />
+                      <span>{isFa ? 'ویدیوی اصلی' : 'Source'}</span>
+                    </span>
+                    {isInspecting ? (
+                      <span className="text-[var(--text-muted)] animate-pulse">
+                        {isFa
+                          ? 'در حال بررسی مشخصات...'
+                          : 'Inspecting source...'}
+                      </span>
+                    ) : (
+                      <span
+                        dir="ltr"
+                        className="tabular-nums font-medium text-[var(--text-primary)] truncate"
+                      >
+                        {specParts.join(' · ')}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {displayedEngine && (
+                  <div
+                    data-export-engine={displayedEngine}
+                    className="px-1 flex items-center gap-2 text-xs text-[var(--text-secondary)]"
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${engineDotClass(displayedEngine)}`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {engineLabel(displayedEngine)}
+                    </span>
+                  </div>
                 )}
               </div>
-            )}
+            ) : null}
 
             {/* Resolution Selector */}
             <div className="space-y-1.5">
@@ -440,6 +534,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   </div>
                 );
               })()}
+
+            {/* Amber Fallback Diagnostic Note (transparent GPU -> CPU / MediaRecorder feedback) */}
+            {displayedFallbackReason && (
+              <div
+                data-export-fallback="true"
+                className="p-3 rounded-xl bg-[var(--warning)]/10 border border-[var(--warning)]/30 flex items-start gap-2 text-xs text-[var(--warning)]"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <p className="leading-relaxed break-words">
+                  {displayedEngine === 'webcodecs-cpu'
+                    ? isFa
+                      ? `کدگذار GPU H.264 در دسترس نبود، خروجی روی WebCodecs CPU انجام شد (نرخ فریم و صدای اصلی حفظ شد). جزئیات: ${displayedFallbackReason}`
+                      : `GPU H.264 unavailable, switched to WebCodecs CPU (original FPS & audio preserved). Detail: ${displayedFallbackReason}`
+                    : isFa
+                      ? `کدگذاری WebCodecs H.264 ناموفق بود (${displayedFallbackReason}) و به MediaRecorder منتقل شد. تنظیمات GPU یا Shields مرورگر را بررسی کنید.`
+                      : `WebCodecs H.264 failed (${displayedFallbackReason}); fell back to MediaRecorder. Check browser GPU/Shields settings.`}
+                </p>
+              </div>
+            )}
 
             {errorMsg && (
               <div className="p-3 rounded-xl bg-[var(--danger)]/10 border border-[var(--danger)]/30 flex items-start gap-2 text-xs text-[var(--danger)]">

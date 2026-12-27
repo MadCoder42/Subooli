@@ -15,6 +15,8 @@ import {
 } from 'mediabunny';
 import type {
   AspectRatioMode,
+  ExportCapabilities,
+  ExportEngineKind,
   ExportProgress,
   ExportQuality,
   ExportResolution,
@@ -46,9 +48,102 @@ export interface ExportVideoResult {
   blob: Blob;
   extension: 'mp4' | 'webm';
   mimeType: string;
+  engine: ExportEngineKind;
+  fallbackReason?: string;
 }
 
 const PROGRESS_THROTTLE_MS = 80;
+
+const H264_CODECS_STANDARD = [
+  'avc1.64002a',
+  'avc1.640028',
+  'avc1.4d4028',
+  'avc1.42e028',
+  'avc1.42e01f',
+];
+
+const H264_CODECS_HIGH_RES = [
+  'avc1.640034',
+  'avc1.640033',
+  'avc1.640032',
+  'avc1.4d4033',
+  'avc1.64002a',
+];
+
+async function probeH264Support(
+  hardwareAcceleration: 'prefer-hardware' | 'prefer-software',
+  options?: {
+    width?: number;
+    height?: number;
+    framerate?: number;
+    bitrate?: number;
+    codecs?: string[];
+  },
+): Promise<boolean> {
+  const width = options?.width ?? 1280;
+  const height = options?.height ?? 720;
+  const framerate = options?.framerate ?? 30;
+  const bitrate = options?.bitrate ?? 3_000_000;
+  const codecs = options?.codecs ?? H264_CODECS_STANDARD;
+
+  for (const codec of codecs) {
+    const config: AvcVideoEncoderConfig = {
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate,
+      hardwareAcceleration,
+      avc: { format: 'avc' },
+    };
+    try {
+      const support = await VideoEncoder.isConfigSupported(config);
+      if (support.supported) {
+        return true;
+      }
+    } catch {
+      // Try next profile
+    }
+  }
+  return false;
+}
+
+/**
+ * Probes browser WebCodecs H.264 GPU and CPU encoding capabilities.
+ */
+export async function probeExportCapabilities(): Promise<ExportCapabilities> {
+  const webCodecsAvailable =
+    typeof VideoEncoder !== 'undefined' &&
+    typeof VideoDecoder !== 'undefined' &&
+    typeof VideoFrame !== 'undefined';
+
+  if (!webCodecsAvailable) {
+    return {
+      webCodecsAvailable: false,
+      h264Gpu: false,
+      h264Cpu: false,
+      recommendedEngine: 'mediarecorder',
+    };
+  }
+
+  const [h264Gpu, h264Cpu] = await Promise.all([
+    probeH264Support('prefer-hardware'),
+    probeH264Support('prefer-software'),
+  ]);
+
+  const recommendedEngine: ExportEngineKind = h264Gpu
+    ? 'webcodecs-gpu'
+    : h264Cpu
+      ? 'webcodecs-cpu'
+      : 'mediarecorder';
+
+  return {
+    webCodecsAvailable: true,
+    h264Gpu,
+    h264Cpu,
+    recommendedEngine,
+  };
+}
 
 function createAbortError(): Error {
   try {
@@ -254,6 +349,7 @@ async function findSupportedVideoConfig(
   height: number,
   fps: number,
   bitrate: number,
+  accelMode: 'prefer-hardware' | 'prefer-software',
 ): Promise<AvcVideoEncoderConfig | null> {
   if (
     typeof VideoEncoder === 'undefined' ||
@@ -262,33 +358,16 @@ async function findSupportedVideoConfig(
     return null;
   }
 
+  const cleanFps = Math.max(1, Math.min(240, Math.round(fps * 1000) / 1000));
   const isAbove1080p = width * height > 1920 * 1080;
   const candidateCodecs = isAbove1080p
-    ? [
-        'avc1.640034',
-        'avc1.640033',
-        'avc1.640032',
-        'avc1.4d0033',
-        'avc1.4d0032',
-        'avc1.64002a',
-        'avc1.640028',
-        'avc1.4d002a',
-      ]
-    : [
-        'avc1.64002a',
-        'avc1.640028',
-        'avc1.4d002a',
-        'avc1.4d0028',
-        'avc1.420028',
-        'avc1.42001f',
-        'avc1.640032',
-        'avc1.640033',
-      ];
+    ? H264_CODECS_HIGH_RES
+    : H264_CODECS_STANDARD;
 
-  const accelModes: HardwareAcceleration[] = [
-    'prefer-hardware',
-    'no-preference',
-  ];
+  const accelModes: HardwareAcceleration[] =
+    accelMode === 'prefer-hardware'
+      ? ['prefer-hardware']
+      : ['prefer-software', 'no-preference'];
   const bitrateModes: Array<VideoEncoderBitrateMode | undefined> = [
     'variable',
     undefined,
@@ -302,7 +381,7 @@ async function findSupportedVideoConfig(
           width,
           height,
           bitrate,
-          framerate: fps,
+          framerate: cleanFps,
           hardwareAcceleration,
           ...(bitrateMode ? { bitrateMode } : {}),
           avc: { format: 'avc' },
@@ -311,9 +390,13 @@ async function findSupportedVideoConfig(
         try {
           const support = await VideoEncoder.isConfigSupported(config);
           if (support.supported) {
-            return (
-              (support.config as AvcVideoEncoderConfig | undefined) ?? config
-            );
+            const resolved =
+              (support.config as AvcVideoEncoderConfig | undefined) ?? config;
+            return {
+              ...resolved,
+              hardwareAcceleration,
+              ...(bitrateMode && !resolved.bitrateMode ? { bitrateMode } : {}),
+            };
           }
         } catch {
           // Try next codec profile
@@ -335,6 +418,7 @@ async function resolveEncoderConfigWithStepDown(
   fps: number,
   quality: ExportQuality,
   sourceMeta: Pick<SourceVideoMetadata, 'width' | 'height' | 'videoBitrate'> | null,
+  accelMode: 'prefer-hardware' | 'prefer-software',
 ): Promise<{
   width: number;
   height: number;
@@ -370,6 +454,7 @@ async function resolveEncoderConfigWithStepDown(
       dim.height,
       fps,
       bitrate,
+      accelMode,
     );
     if (config) {
       return {
@@ -420,14 +505,22 @@ async function decodeVideoAudio(file: File): Promise<AudioBuffer | null> {
  */
 async function tryExportWithSequentialWebCodecs(
   options: ExportVideoOptions,
-): Promise<ExportVideoResult | null> {
+  accelMode: 'prefer-hardware' | 'prefer-software',
+  fallbackReason?: string,
+): Promise<ExportVideoResult> {
   if (
     typeof VideoEncoder === 'undefined' ||
     typeof VideoDecoder === 'undefined' ||
     typeof VideoFrame === 'undefined'
   ) {
-    return null;
+    throw new Error('VideoEncoder/VideoDecoder API unavailable');
   }
+
+  const engine: ExportEngineKind =
+    accelMode === 'prefer-hardware' ? 'webcodecs-gpu' : 'webcodecs-cpu';
+  const progressMeta = fallbackReason
+    ? { engine, fallbackReason }
+    : { engine };
 
   const {
     videoFile,
@@ -457,8 +550,16 @@ async function tryExportWithSequentialWebCodecs(
       input.getPrimaryAudioTrack(),
     ]);
 
-    if (!videoTrack || !(await videoTrack.canDecode())) {
-      return null;
+    if (!videoTrack) {
+      throw new Error('No video track found in input file');
+    }
+    if (!(await videoTrack.canDecode())) {
+      const inputCodec = await videoTrack.getCodec().catch(() => null);
+      throw new Error(
+        inputCodec
+          ? `Input video codec (${inputCodec}) cannot be decoded by WebCodecs`
+          : 'Input video codec cannot be decoded by WebCodecs',
+      );
     }
     throwIfAborted(signal);
 
@@ -566,6 +667,7 @@ async function tryExportWithSequentialWebCodecs(
       progress: 0.03,
       currentFrame: 0,
       totalFrames: estimatedTotalFrames,
+      ...progressMeta,
     });
 
     const sourceMetaForBitrate = {
@@ -581,6 +683,7 @@ async function tryExportWithSequentialWebCodecs(
         sourceFps,
         quality,
         sourceMetaForBitrate,
+        accelMode,
       ),
       typeof document !== 'undefined' && 'fonts' in document
         ? document.fonts.ready
@@ -589,7 +692,25 @@ async function tryExportWithSequentialWebCodecs(
     throwIfAborted(signal);
 
     if (!resolvedEncoder) {
-      return null;
+      const roundedFps = Math.round(sourceFps * 100) / 100;
+      const specLabel = `${requestedDims.width}x${requestedDims.height}@${roundedFps}fps`;
+      if (accelMode === 'prefer-hardware') {
+        const tinyHwSupported = await probeH264Support('prefer-hardware', {
+          width: 640,
+          height: 360,
+          framerate: 30,
+          bitrate: 1_500_000,
+          codecs: ['avc1.42e01f'],
+        });
+        throw new Error(
+          tinyHwSupported
+            ? `Browser reported no supported hardware H.264 encoder config for ${specLabel} (hardware H.264 works at 640x360@30fps; resolution/fps was rejected)`
+            : `Browser reported no supported hardware H.264 encoder config for ${specLabel} (browser/GPU reports no hardware H.264 encode support even at 640x360@30fps)`,
+        );
+      }
+      throw new Error(
+        `Browser reported no supported software H.264 encoder config for ${specLabel}`,
+      );
     }
 
     const { width, height, bitrate, config: videoConfig } = resolvedEncoder;
@@ -673,11 +794,29 @@ async function tryExportWithSequentialWebCodecs(
         }
       },
     });
-    videoEncoder.configure({
+    const cleanFps = Math.max(
+      1,
+      Math.min(240, Math.round(sourceFps * 1000) / 1000),
+    );
+    const configurePayload: AvcVideoEncoderConfig = {
       ...videoConfig,
       bitrate,
-      framerate: sourceFps,
-    });
+      framerate: cleanFps,
+      hardwareAcceleration: videoConfig.hardwareAcceleration ?? accelMode,
+    };
+
+    try {
+      videoEncoder.configure(configurePayload);
+    } catch (cfgErr) {
+      if (configurePayload.bitrateMode) {
+        const { bitrateMode: _dropped, ...withoutBitrateMode } =
+          configurePayload;
+        void _dropped;
+        videoEncoder.configure(withoutBitrateMode);
+      } else {
+        throw cfgErr;
+      }
+    }
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -686,10 +825,6 @@ async function tryExportWithSequentialWebCodecs(
     if (!ctx) {
       throw new Error('Could not initialize 2D export canvas.');
     }
-
-    const sink = new VideoSampleSink(videoTrack, {
-      hardwareAcceleration: 'prefer-hardware',
-    });
 
     const hasAudioWork = Boolean(audioPacketSource || audioBufferSource);
     const renderWeight = hasAudioWork ? 0.84 : 0.91;
@@ -722,6 +857,7 @@ async function tryExportWithSequentialWebCodecs(
         currentFrame: completed,
         totalFrames: total,
         etaSeconds,
+        ...progressMeta,
       });
     };
 
@@ -729,87 +865,109 @@ async function tryExportWithSequentialWebCodecs(
     let lastTimestampUs = -1;
     let lastKeyFrameSec = -Infinity;
     const defaultFrameDurationSec = 1 / sourceFps;
-    const sampleIterator = sink.samples();
 
-    try {
-      for await (const sample of sampleIterator) {
-        try {
-          throwIfAborted(signal);
-          if (encoderError) {
-            throw encoderError;
-          }
+    const runDecodeAndEncode = async (
+      decodeAccel: 'prefer-hardware' | 'prefer-software' | 'no-preference',
+    ) => {
+      const sink = new VideoSampleSink(videoTrack, {
+        hardwareAcceleration: decodeAccel,
+      });
+      const sampleIterator = sink.samples();
 
-          const relTimestampSec = Math.max(0, sample.timestamp - baseTimestamp);
-          const sampleDurationSec =
-            Number.isFinite(sample.duration) && sample.duration > 0
-              ? sample.duration
-              : defaultFrameDurationSec;
-
-          let timestampUs = Math.round(relTimestampSec * 1_000_000);
-          if (timestampUs <= lastTimestampUs) {
-            timestampUs = lastTimestampUs + 1;
-          }
-          lastTimestampUs = timestampUs;
-
-          const durationUs = Math.max(
-            1,
-            Math.round(sampleDurationSec * 1_000_000),
-          );
-
-          renderVideoFrame(ctx, sample, width, height, fitMode);
-          renderSubtitleOverlay(
-            ctx,
-            cues,
-            relTimestampSec,
-            style,
-            width,
-            height,
-            { aspectRatio },
-          );
-
-          while (videoEncoder.encodeQueueSize > 8) {
+      try {
+        for await (const sample of sampleIterator) {
+          try {
             throwIfAborted(signal);
             if (encoderError) {
               throw encoderError;
             }
-            await waitMs(8);
-          }
 
-          const frame = new VideoFrame(canvas, {
-            timestamp: timestampUs,
-            duration: durationUs,
-          });
+            const relTimestampSec = Math.max(0, sample.timestamp - baseTimestamp);
+            const sampleDurationSec =
+              Number.isFinite(sample.duration) && sample.duration > 0
+                ? sample.duration
+                : defaultFrameDurationSec;
 
-          const isKeyFrame =
-            encodedFrameCount === 0 ||
-            relTimestampSec - lastKeyFrameSec >= 2.0;
-          if (isKeyFrame) {
-            lastKeyFrameSec = relTimestampSec;
-          }
+            let timestampUs = Math.round(relTimestampSec * 1_000_000);
+            if (timestampUs <= lastTimestampUs) {
+              timestampUs = lastTimestampUs + 1;
+            }
+            lastTimestampUs = timestampUs;
 
-          try {
-            videoEncoder.encode(frame, { keyFrame: isKeyFrame });
+            const durationUs = Math.max(
+              1,
+              Math.round(sampleDurationSec * 1_000_000),
+            );
+
+            renderVideoFrame(ctx, sample, width, height, fitMode);
+            renderSubtitleOverlay(
+              ctx,
+              cues,
+              relTimestampSec,
+              style,
+              width,
+              height,
+              { aspectRatio },
+            );
+
+            while (videoEncoder!.encodeQueueSize > 8) {
+              throwIfAborted(signal);
+              if (encoderError) {
+                throw encoderError;
+              }
+              await waitMs(8);
+            }
+
+            const frame = new VideoFrame(canvas, {
+              timestamp: timestampUs,
+              duration: durationUs,
+            });
+
+            const isKeyFrame =
+              encodedFrameCount === 0 ||
+              relTimestampSec - lastKeyFrameSec >= 2.0;
+            if (isKeyFrame) {
+              lastKeyFrameSec = relTimestampSec;
+            }
+
+            try {
+              videoEncoder!.encode(frame, { keyFrame: isKeyFrame });
+            } finally {
+              frame.close();
+            }
+
+            encodedFrameCount += 1;
+            emitRenderProgress(encodedFrameCount);
           } finally {
-            frame.close();
+            sample.close();
           }
-
-          encodedFrameCount += 1;
-          emitRenderProgress(encodedFrameCount);
-        } finally {
-          sample.close();
+        }
+      } finally {
+        try {
+          await sampleIterator.return?.();
+        } catch {
+          // Ignore iterator teardown error
         }
       }
-    } finally {
-      try {
-        await sampleIterator.return?.();
-      } catch {
-        // Ignore iterator teardown error
+    };
+
+    try {
+      await runDecodeAndEncode(accelMode);
+    } catch (decodeErr) {
+      if (
+        (decodeErr instanceof Error && decodeErr.name === 'AbortError') ||
+        encoderError ||
+        encodedFrameCount > 0
+      ) {
+        throw decodeErr;
       }
+      // Retry decode with 'no-preference' if decoder rejected explicit accel hint
+      await runDecodeAndEncode('no-preference');
     }
 
     if (encodedFrameCount === 0) {
       await output.cancel().catch(() => {});
-      return null;
+      throw new Error('No video frames were decoded by WebCodecs');
     }
 
     emitRenderProgress(encodedFrameCount, true);
@@ -830,6 +988,7 @@ async function tryExportWithSequentialWebCodecs(
         currentFrame: encodedFrameCount,
         totalFrames: finalTotalFrames,
         etaSeconds: 1,
+        ...progressMeta,
       });
 
       const audioPacketSink = new EncodedPacketSink(audioTrack);
@@ -868,6 +1027,7 @@ async function tryExportWithSequentialWebCodecs(
         currentFrame: encodedFrameCount,
         totalFrames: finalTotalFrames,
         etaSeconds: 1,
+        ...progressMeta,
       });
       await audioBufferSource.add(decodedAudioBuffer);
       audioBufferSource.close();
@@ -879,6 +1039,7 @@ async function tryExportWithSequentialWebCodecs(
       currentFrame: encodedFrameCount,
       totalFrames: finalTotalFrames,
       etaSeconds: 0,
+      ...progressMeta,
     });
 
     await output.finalize();
@@ -894,12 +1055,15 @@ async function tryExportWithSequentialWebCodecs(
       currentFrame: encodedFrameCount,
       totalFrames: finalTotalFrames,
       etaSeconds: 0,
+      ...progressMeta,
     });
 
     return {
       blob,
       extension: 'mp4',
       mimeType: 'video/mp4',
+      engine,
+      ...(fallbackReason ? { fallbackReason } : {}),
     };
   } catch (err) {
     if (output && output.state !== 'finalized' && output.state !== 'canceled') {
@@ -995,6 +1159,7 @@ function pickMediaRecorderMimeType(): {
 
 async function exportWithMediaRecorder(
   options: ExportVideoOptions,
+  fallbackReason?: string,
 ): Promise<ExportVideoResult> {
   const {
     videoFile,
@@ -1007,8 +1172,20 @@ async function exportWithMediaRecorder(
     onProgress,
     signal,
   } = options;
+  const engine: ExportEngineKind = 'mediarecorder';
+  const progressMeta = fallbackReason
+    ? { engine, fallbackReason }
+    : { engine };
 
   throwIfAborted(signal);
+
+  onProgress?.({
+    phase: 'preparing',
+    progress: 0.03,
+    currentFrame: 0,
+    totalFrames: 1,
+    ...progressMeta,
+  });
 
   const sourceMeta = await inspectVideoMetadata(videoFile).catch(() => null);
   const fps = options.fps ?? (sourceMeta && sourceMeta.fps > 1 ? sourceMeta.fps : 30);
@@ -1139,6 +1316,7 @@ async function exportWithMediaRecorder(
           currentFrame: totalFrames,
           totalFrames,
           etaSeconds: 0,
+          ...progressMeta,
         });
         if (recorder.state !== 'inactive') {
           recorder.stop();
@@ -1163,8 +1341,15 @@ async function exportWithMediaRecorder(
           currentFrame: totalFrames,
           totalFrames,
           etaSeconds: 0,
+          ...progressMeta,
         });
-        resolve({ blob, extension, mimeType });
+        resolve({
+          blob,
+          extension,
+          mimeType,
+          engine,
+          ...(fallbackReason ? { fallbackReason } : {}),
+        });
       };
 
       signal?.addEventListener('abort', onAbort);
@@ -1198,6 +1383,7 @@ async function exportWithMediaRecorder(
             currentFrame,
             totalFrames,
             etaSeconds,
+            ...progressMeta,
           });
         }
 
@@ -1256,17 +1442,69 @@ export async function exportSubtitledVideo(
     totalFrames: 1,
   });
 
+  // Fast check: if WebCodecs APIs are completely absent, go straight to MediaRecorder
+  if (
+    typeof VideoEncoder === 'undefined' ||
+    typeof VideoDecoder === 'undefined' ||
+    typeof VideoFrame === 'undefined'
+  ) {
+    const apiReason = 'VideoEncoder/VideoDecoder API unavailable';
+    console.warn(
+      '[Subooli Export] WebCodecs unavailable, falling back to MediaRecorder:',
+      apiReason,
+    );
+    return exportWithMediaRecorder(options, apiReason);
+  }
+
+  // Stage 1: WebCodecs H.264 GPU (prefer-hardware)
+  let gpuReason: string | undefined;
   try {
-    const result = await tryExportWithSequentialWebCodecs(options);
-    if (result) {
-      return result;
-    }
+    return await tryExportWithSequentialWebCodecs(options, 'prefer-hardware');
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw err;
     }
-    // Automatic fallback to sequential MediaRecorder if format/browser fails WebCodecs
+    gpuReason =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Hardware H.264 encoder unavailable';
   }
+  console.warn(
+    '[Subooli Export] WebCodecs GPU failed, retrying WebCodecs CPU:',
+    gpuReason,
+  );
 
-  return exportWithMediaRecorder(options);
+  throwIfAborted(signal);
+
+  // Stage 2: WebCodecs H.264 CPU / Software (preserves 1:1 FPS & lossless audio)
+  let cpuReason: string | undefined;
+  try {
+    return await tryExportWithSequentialWebCodecs(
+      options,
+      'prefer-software',
+      gpuReason,
+    );
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
+    cpuReason =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Software H.264 encoder unavailable';
+  }
+  console.warn(
+    '[Subooli Export] WebCodecs CPU failed, falling back to MediaRecorder:',
+    cpuReason,
+  );
+
+  throwIfAborted(signal);
+
+  // Stage 3: MediaRecorder fallback
+  const combinedFallbackReason =
+    gpuReason && cpuReason && gpuReason !== cpuReason
+      ? `GPU: ${gpuReason}; CPU: ${cpuReason}`
+      : cpuReason || gpuReason;
+
+  return exportWithMediaRecorder(options, combinedFallbackReason);
 }

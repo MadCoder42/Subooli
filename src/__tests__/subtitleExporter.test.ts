@@ -17,7 +17,10 @@ import {
   getCanvasDimensions,
   renderSubtitleOverlay,
 } from '../engine/subtitleRenderer';
-import { computeTargetVideoBitrate } from '../engine/videoExporter';
+import {
+  computeTargetVideoBitrate,
+  probeExportCapabilities,
+} from '../engine/videoExporter';
 import type { SubtitleCue } from '../types/subtitle';
 
 describe('subtitleExporter timestamps', () => {
@@ -194,6 +197,52 @@ describe('computeTargetVideoBitrate', () => {
     expect(compact).toBeLessThan(origFallback);
     expect(compact).toBeGreaterThanOrEqual(1_500_000);
     expect(high).toBeLessThanOrEqual(45_000_000);
+  });
+});
+
+describe('probeExportCapabilities', () => {
+  it('returns safe MediaRecorder fallback shape when WebCodecs is unavailable in Node', async () => {
+    const caps = await probeExportCapabilities();
+    expect(caps).toEqual({
+      webCodecsAvailable: false,
+      h264Gpu: false,
+      h264Cpu: false,
+      recommendedEngine: 'mediarecorder',
+    });
+  });
+
+  it('detects GPU and CPU H.264 capabilities using concise High/Main/Baseline profiles', async () => {
+    const origVE = globalThis.VideoEncoder;
+    const origVD = globalThis.VideoDecoder;
+    const origVF = globalThis.VideoFrame;
+
+    try {
+      (globalThis as Record<string, unknown>).VideoDecoder = function () {};
+      (globalThis as Record<string, unknown>).VideoFrame = function () {};
+      (globalThis as Record<string, unknown>).VideoEncoder = {
+        isConfigSupported: vi.fn(async (cfg: VideoEncoderConfig) => {
+          const isGpuMatch =
+            cfg.hardwareAcceleration === 'prefer-hardware' &&
+            cfg.codec === 'avc1.42e028';
+          const isCpuMatch =
+            cfg.hardwareAcceleration === 'prefer-software' &&
+            cfg.codec === 'avc1.64002a';
+          return { supported: isGpuMatch || isCpuMatch, config: cfg };
+        }),
+      };
+
+      const caps = await probeExportCapabilities();
+      expect(caps).toEqual({
+        webCodecsAvailable: true,
+        h264Gpu: true,
+        h264Cpu: true,
+        recommendedEngine: 'webcodecs-gpu',
+      });
+    } finally {
+      (globalThis as Record<string, unknown>).VideoEncoder = origVE;
+      (globalThis as Record<string, unknown>).VideoDecoder = origVD;
+      (globalThis as Record<string, unknown>).VideoFrame = origVF;
+    }
   });
 });
 
