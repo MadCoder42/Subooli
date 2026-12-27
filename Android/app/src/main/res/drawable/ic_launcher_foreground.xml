@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Rhythmic soundwave bar 1 (left) -->
+    <path
+        android:fillColor="#EBFFFFFF"
+        android:pathData="M39.3,41.35 A4.3,4.3 0 0,1 43.6,45.65 L43.6,54.3 A4.3,4.3 0 0,1 39.3,58.6 A4.3,4.3 0 0,1 35.0,54.3 L35.0,45.65 A4.3,4.3 0 0,1 39.3,41.35 Z" />
+
+    <!-- Rhythmic soundwave bar 2 (center tall) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54.0,32.15 A4.3,4.3 0 0,1 58.3,36.45 L58.3,54.3 A4.3,4.3 0 0,1 54.0,58.6 A4.3,4.3 0 0,1 49.7,54.3 L49.7,36.45 A4.3,4.3 0 0,1 54.0,32.15 Z" />
+
+    <!-- Rhythmic soundwave bar 3 (right) -->
+    <path
+        android:fillColor="#EBFFFFFF"
+        android:pathData="M68.65,36.75 A4.3,4.3 0 0,1 72.95,41.05 L72.95,49.7 A4.3,4.3 0 0,1 68.65,54.0 A4.3,4.3 0 0,1 64.35,49.7 L64.35,41.05 A4.3,4.3 0 0,1 68.65,36.75 Z" />
+
+    <!-- Active word subtitle pill -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M37.6,65.5 L53.15,65.5 A5.45,5.45 0 0,1 58.6,70.95 A5.45,5.45 0 0,1 53.15,76.4 L37.6,76.4 A5.45,5.45 0 0,1 32.15,70.95 A5.45,5.45 0 0,1 37.6,65.5 Z" />
+
+    <!-- Upcoming word subtitle pill -->
+    <path
+        android:fillColor="#85FFFFFF"
+        android:pathData="M67.5,65.5 L70.4,65.5 A5.45,5.45 0 0,1 75.85,70.95 A5.45,5.45 0 0,1 70.4,76.4 L67.5,76.4 A5.45,5.45 0 0,1 62.05,70.95 A5.45,5.45 0 0,1 67.5,65.5 Z" />
+
+</vector>

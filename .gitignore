@@ -1,20 +1,37 @@
-# Dependencies
+# Dependencies (Web)
 node_modules/
 
-# Build output
+# Build output (Web & Cloudflare Workers)
 dist/
 .wrangler/
+
+# Build output & caches (Android / Gradle)
+.gradle/
+.kotlin/
+Android/build/
+Android/app/build/
+Android/app/release/
+Android/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Local configuration & secrets
+local.properties
+.env
+.env.*
+.dev.vars
+*.local
 
 # Logs
 npm-debug.log*
 *.log
 
-# Environment
-.env
-.env.*
-.dev.vars
-
-# Editor / OS
+# IDE & OS
+.idea/
+*.iml
 .DS_Store
 Thumbs.db
-*.local
