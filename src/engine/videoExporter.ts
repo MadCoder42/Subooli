@@ -1,15 +1,24 @@
 import {
   ALL_FORMATS,
+  AudioBufferSource,
   BlobSource,
+  BufferTarget,
+  canEncodeAudio,
+  EncodedAudioPacketSource,
+  EncodedPacket,
+  EncodedPacketSink,
+  EncodedVideoPacketSource,
   Input,
+  Mp4OutputFormat,
+  Output,
   VideoSampleSink,
-  type VideoSample,
 } from 'mediabunny';
-import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import type {
   AspectRatioMode,
   ExportProgress,
+  ExportQuality,
   ExportResolution,
+  SourceVideoMetadata,
   SubtitleCue,
   SubtitleStyle,
   VideoFitMode,
@@ -27,6 +36,7 @@ export interface ExportVideoOptions {
   aspectRatio: AspectRatioMode;
   fitMode: VideoFitMode;
   resolution: ExportResolution;
+  quality?: ExportQuality;
   fps?: number;
   onProgress?: (progress: ExportProgress) => void;
   signal?: AbortSignal;
@@ -60,15 +70,179 @@ async function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-function computeBitrate(width: number, height: number): number {
-  const pixels = width * height;
-  if (pixels >= 1920 * 1000) {
-    return 7_000_000;
+function roundEven(value: number): number {
+  const rounded = Math.max(2, Math.round(value));
+  return rounded % 2 === 0 ? rounded : Math.max(2, rounded - 1);
+}
+
+/**
+ * Inspects source video & audio container metadata via mediabunny without decoding frames.
+ */
+export async function inspectVideoMetadata(
+  videoFile: File,
+): Promise<SourceVideoMetadata | null> {
+  const input = new Input({
+    formats: ALL_FORMATS,
+    source: new BlobSource(videoFile),
+  });
+
+  try {
+    const [videoTrack, audioTrack] = await Promise.all([
+      input.getPrimaryVideoTrack(),
+      input.getPrimaryAudioTrack(),
+    ]);
+
+    if (!videoTrack) {
+      return null;
+    }
+
+    const [
+      rawDuration,
+      width,
+      height,
+      videoCodec,
+      videoStats,
+      metaVideoBitrate,
+      fpsMetrics,
+    ] = await Promise.all([
+      input.computeDuration(),
+      videoTrack.getDisplayWidth(),
+      videoTrack.getDisplayHeight(),
+      videoTrack.getCodec(),
+      videoTrack.computePacketStats(),
+      videoTrack.getAverageBitrate().catch(() => null),
+      videoTrack.computeFrameRateMetrics().catch(() => null),
+    ]);
+
+    let audioCodec: string | null = null;
+    let audioBitrate = 0;
+    let audioSampleRate: number | null = null;
+    let audioChannels: number | null = null;
+
+    if (audioTrack) {
+      const [codec, sampleRate, channels, audioStats, metaAudioBitrate] =
+        await Promise.all([
+          audioTrack.getCodec(),
+          audioTrack.getSampleRate(),
+          audioTrack.getNumberOfChannels(),
+          audioTrack.computePacketStats().catch(() => null),
+          audioTrack.getAverageBitrate().catch(() => null),
+        ]);
+
+      audioCodec = codec;
+      audioSampleRate = Number.isFinite(sampleRate) ? sampleRate : null;
+      audioChannels = Number.isFinite(channels) ? channels : null;
+
+      if (
+        audioStats &&
+        Number.isFinite(audioStats.averageBitrate) &&
+        audioStats.averageBitrate > 0
+      ) {
+        audioBitrate = Math.round(audioStats.averageBitrate);
+      } else if (
+        metaAudioBitrate !== null &&
+        Number.isFinite(metaAudioBitrate) &&
+        metaAudioBitrate > 0
+      ) {
+        audioBitrate = Math.round(metaAudioBitrate);
+      }
+    }
+
+    const duration =
+      Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
+
+    let videoBitrate = 0;
+    if (
+      Number.isFinite(videoStats.averageBitrate) &&
+      videoStats.averageBitrate > 0
+    ) {
+      videoBitrate = Math.round(videoStats.averageBitrate);
+    } else if (
+      metaVideoBitrate !== null &&
+      Number.isFinite(metaVideoBitrate) &&
+      metaVideoBitrate > 0
+    ) {
+      videoBitrate = Math.round(metaVideoBitrate);
+    } else if (duration > 0 && videoFile.size > 0) {
+      const totalBps = (videoFile.size * 8) / duration;
+      videoBitrate = Math.max(0, Math.round(totalBps - audioBitrate));
+    }
+
+    const candidateFps =
+      fpsMetrics &&
+      Number.isFinite(fpsMetrics.bestGuessFrameRate) &&
+      fpsMetrics.bestGuessFrameRate > 1 &&
+      fpsMetrics.bestGuessFrameRate <= 240
+        ? fpsMetrics.bestGuessFrameRate
+        : Number.isFinite(videoStats.averagePacketRate) &&
+            videoStats.averagePacketRate > 1 &&
+            videoStats.averagePacketRate <= 240
+          ? videoStats.averagePacketRate
+          : 30;
+
+    const fps = Math.round(candidateFps * 100) / 100;
+
+    return {
+      width,
+      height,
+      duration,
+      fps,
+      videoBitrate,
+      videoCodec,
+      hasAudio: Boolean(audioTrack),
+      audioCodec,
+      audioBitrate,
+      audioSampleRate,
+      audioChannels,
+      fileSize: videoFile.size,
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      input.dispose();
+    } catch {
+      // Ignore dispose error
+    }
   }
-  if (pixels >= 1280 * 700) {
-    return 4_000_000;
+}
+
+/**
+ * Computes target H.264 video bitrate in bits/sec matching source quality or chosen preset.
+ */
+export function computeTargetVideoBitrate(
+  width: number,
+  height: number,
+  fps: number,
+  quality: ExportQuality = 'original',
+  sourceMeta?: Pick<SourceVideoMetadata, 'width' | 'height' | 'videoBitrate'> | null,
+): number {
+  const outPixels = Math.max(1, width * height);
+  const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
+  const clampedFps = Math.min(safeFps, 60);
+
+  if (quality === 'high') {
+    const raw = Math.round(outPixels * clampedFps * 0.2);
+    return Math.max(4_000_000, Math.min(45_000_000, raw));
   }
-  return 2_500_000;
+
+  if (quality === 'compact') {
+    const raw = Math.round(outPixels * clampedFps * 0.08);
+    return Math.max(1_500_000, Math.min(14_000_000, raw));
+  }
+
+  // quality === 'original'
+  if (sourceMeta && sourceMeta.videoBitrate > 0) {
+    const srcPixels =
+      sourceMeta.width > 0 && sourceMeta.height > 0
+        ? sourceMeta.width * sourceMeta.height
+        : outPixels;
+    const scaled = Math.round(sourceMeta.videoBitrate * (outPixels / srcPixels));
+    return Math.max(1_000_000, Math.min(60_000_000, scaled));
+  }
+
+  const fallback = Math.round(outPixels * clampedFps * 0.14);
+  return Math.max(2_000_000, Math.min(60_000_000, fallback));
 }
 
 type AvcVideoEncoderConfig = VideoEncoderConfig & {
@@ -88,40 +262,122 @@ async function findSupportedVideoConfig(
     return null;
   }
 
-  const candidateCodecs = [
-    'avc1.64002a',
-    'avc1.640028',
-    'avc1.4d002a',
-    'avc1.4d0028',
-    'avc1.420028',
-    'avc1.42001f',
-  ];
+  const isAbove1080p = width * height > 1920 * 1080;
+  const candidateCodecs = isAbove1080p
+    ? [
+        'avc1.640034',
+        'avc1.640033',
+        'avc1.640032',
+        'avc1.4d0033',
+        'avc1.4d0032',
+        'avc1.64002a',
+        'avc1.640028',
+        'avc1.4d002a',
+      ]
+    : [
+        'avc1.64002a',
+        'avc1.640028',
+        'avc1.4d002a',
+        'avc1.4d0028',
+        'avc1.420028',
+        'avc1.42001f',
+        'avc1.640032',
+        'avc1.640033',
+      ];
 
   const accelModes: HardwareAcceleration[] = [
     'prefer-hardware',
     'no-preference',
   ];
+  const bitrateModes: Array<VideoEncoderBitrateMode | undefined> = [
+    'variable',
+    undefined,
+  ];
 
   for (const hardwareAcceleration of accelModes) {
-    for (const codec of candidateCodecs) {
-      const config: AvcVideoEncoderConfig = {
-        codec,
-        width,
-        height,
-        bitrate,
-        framerate: fps,
-        hardwareAcceleration,
-        avc: { format: 'avc' },
-      };
+    for (const bitrateMode of bitrateModes) {
+      for (const codec of candidateCodecs) {
+        const config: AvcVideoEncoderConfig = {
+          codec,
+          width,
+          height,
+          bitrate,
+          framerate: fps,
+          hardwareAcceleration,
+          ...(bitrateMode ? { bitrateMode } : {}),
+          avc: { format: 'avc' },
+        };
 
-      try {
-        const support = await VideoEncoder.isConfigSupported(config);
-        if (support.supported) {
-          return (support.config as AvcVideoEncoderConfig | undefined) ?? config;
+        try {
+          const support = await VideoEncoder.isConfigSupported(config);
+          if (support.supported) {
+            return (
+              (support.config as AvcVideoEncoderConfig | undefined) ?? config
+            );
+          }
+        } catch {
+          // Try next codec profile
         }
-      } catch {
-        // Try next codec profile
       }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Finds a supported H.264 encoder config, stepping down resolution ONLY as a last resort
+ * if the GPU/browser cannot encode >1080p H.264.
+ */
+async function resolveEncoderConfigWithStepDown(
+  initialWidth: number,
+  initialHeight: number,
+  fps: number,
+  quality: ExportQuality,
+  sourceMeta: Pick<SourceVideoMetadata, 'width' | 'height' | 'videoBitrate'> | null,
+): Promise<{
+  width: number;
+  height: number;
+  bitrate: number;
+  config: AvcVideoEncoderConfig;
+} | null> {
+  const candidates: Array<{ width: number; height: number }> = [
+    { width: initialWidth, height: initialHeight },
+  ];
+
+  const maxDim = Math.max(initialWidth, initialHeight);
+  const stepCaps = [2560, 1920, 1280];
+  for (const cap of stepCaps) {
+    if (maxDim > cap) {
+      const ratio = cap / maxDim;
+      candidates.push({
+        width: roundEven(initialWidth * ratio),
+        height: roundEven(initialHeight * ratio),
+      });
+    }
+  }
+
+  for (const dim of candidates) {
+    const bitrate = computeTargetVideoBitrate(
+      dim.width,
+      dim.height,
+      fps,
+      quality,
+      sourceMeta,
+    );
+    const config = await findSupportedVideoConfig(
+      dim.width,
+      dim.height,
+      fps,
+      bitrate,
+    );
+    if (config) {
+      return {
+        width: dim.width,
+        height: dim.height,
+        bitrate,
+        config,
+      };
     }
   }
 
@@ -144,7 +400,6 @@ async function decodeVideoAudio(file: File): Promise<AudioBuffer | null> {
     const decoded = await audioCtx.decodeAudioData(rawBuffer.slice(0));
     return decoded;
   } catch {
-    // Video has no audio track or browser cannot decode audio
     return null;
   } finally {
     try {
@@ -155,40 +410,13 @@ async function decodeVideoAudio(file: File): Promise<AudioBuffer | null> {
   }
 }
 
-async function findSupportedAudioConfig(
-  audioBuffer: AudioBuffer,
-): Promise<AudioEncoderConfig | null> {
-  if (
-    typeof AudioEncoder === 'undefined' ||
-    typeof AudioData === 'undefined'
-  ) {
-    return null;
-  }
-
-  const numberOfChannels = Math.min(2, Math.max(1, audioBuffer.numberOfChannels));
-  const config: AudioEncoderConfig = {
-    codec: 'mp4a.40.2',
-    numberOfChannels,
-    sampleRate: audioBuffer.sampleRate,
-    bitrate: 128_000,
-  };
-
-  try {
-    const support = await AudioEncoder.isConfigSupported(config);
-    if (support.supported) {
-      return support.config ?? config;
-    }
-  } catch {
-    return null;
-  }
-
-  return null;
-}
-
 /**
- * Primary fast-path: sequential WebCodecs demux (mediabunny) + hardware VideoDecoder
- * -> Canvas 2D subtitle composite -> hardware VideoEncoder -> mp4-muxer.
- * Zero per-frame seeking!
+ * Primary high-fidelity pipeline:
+ * - Demuxes original container via mediabunny
+ * - Decodes video sequentially with hardware VideoDecoder (zero per-frame seeking)
+ * - Encodes 1:1 per original VideoSample using exact original timestamps & durations
+ * - Preserves original audio losslessly via direct EncodedPacket passthrough (zero re-encode!)
+ * - Falls back to AAC/Opus AudioBufferSource transcoding only for MP4-incompatible audio codecs
  */
 async function tryExportWithSequentialWebCodecs(
   options: ExportVideoOptions,
@@ -208,6 +436,7 @@ async function tryExportWithSequentialWebCodecs(
     aspectRatio,
     fitMode,
     resolution,
+    quality = 'original',
     onProgress,
     signal,
   } = options;
@@ -220,119 +449,235 @@ async function tryExportWithSequentialWebCodecs(
   });
 
   let videoEncoder: VideoEncoder | null = null;
-  let audioEncoder: AudioEncoder | null = null;
+  let output: Output<Mp4OutputFormat, BufferTarget> | null = null;
 
   try {
-    const videoTrack = await input.getPrimaryVideoTrack();
+    const [videoTrack, audioTrack] = await Promise.all([
+      input.getPrimaryVideoTrack(),
+      input.getPrimaryAudioTrack(),
+    ]);
+
     if (!videoTrack || !(await videoTrack.canDecode())) {
       return null;
     }
     throwIfAborted(signal);
 
-    const [rawDuration, rawFirstTs, srcW, srcH, packetStats] = await Promise.all([
+    const [
+      rawDuration,
+      rawVideoFirstTs,
+      srcW,
+      srcH,
+      videoStats,
+      metaVideoBitrate,
+      fpsMetrics,
+    ] = await Promise.all([
       input.computeDuration(),
       videoTrack.getFirstTimestamp(),
       videoTrack.getDisplayWidth(),
       videoTrack.getDisplayHeight(),
-      videoTrack.computePacketStats(120),
+      videoTrack.computePacketStats(),
+      videoTrack.getAverageBitrate().catch(() => null),
+      videoTrack.computeFrameRateMetrics().catch(() => null),
     ]);
     throwIfAborted(signal);
 
-    const firstTimestamp = Number.isFinite(rawFirstTs) ? Math.max(0, rawFirstTs) : 0;
-    const duration = Math.max(0.1, Number.isFinite(rawDuration) ? rawDuration - firstTimestamp : 0.1);
+    const audioCodec = audioTrack ? await audioTrack.getCodec() : null;
+    const [rawAudioFirstTs, audioStats, metaAudioBitrate, audioLanguage] =
+      audioTrack
+        ? await Promise.all([
+            audioTrack.getFirstTimestamp().catch(() => null),
+            audioTrack.computePacketStats().catch(() => null),
+            audioTrack.getAverageBitrate().catch(() => null),
+            audioTrack.getLanguageCode().catch(() => 'und'),
+          ])
+        : [null, null, null, 'und'];
+    throwIfAborted(signal);
+
+    const audioBitrate =
+      audioStats &&
+      Number.isFinite(audioStats.averageBitrate) &&
+      audioStats.averageBitrate > 0
+        ? Math.round(audioStats.averageBitrate)
+        : metaAudioBitrate !== null &&
+            Number.isFinite(metaAudioBitrate) &&
+            metaAudioBitrate > 0
+          ? Math.round(metaAudioBitrate)
+          : 0;
+
+    const videoFirstTs = Number.isFinite(rawVideoFirstTs) ? rawVideoFirstTs : 0;
+    const audioFirstTs =
+      rawAudioFirstTs !== null && Number.isFinite(rawAudioFirstTs)
+        ? rawAudioFirstTs
+        : null;
+    const minTrackStart =
+      audioFirstTs !== null
+        ? Math.min(videoFirstTs, audioFirstTs)
+        : videoFirstTs;
+    const baseTimestamp = minTrackStart > 0 ? minTrackStart : 0;
+
+    const duration = Math.max(
+      0.1,
+      Number.isFinite(rawDuration) ? rawDuration - baseTimestamp : 0.1,
+    );
+
+    const sourceVideoBitrate =
+      Number.isFinite(videoStats.averageBitrate) &&
+      videoStats.averageBitrate > 0
+        ? Math.round(videoStats.averageBitrate)
+        : metaVideoBitrate !== null &&
+            Number.isFinite(metaVideoBitrate) &&
+            metaVideoBitrate > 0
+          ? Math.round(metaVideoBitrate)
+          : duration > 0 && videoFile.size > 0
+            ? Math.max(
+                0,
+                Math.round((videoFile.size * 8) / duration - audioBitrate),
+              )
+            : 0;
 
     const sourceFps =
-      Number.isFinite(packetStats.averagePacketRate) &&
-      packetStats.averagePacketRate >= 5 &&
-      packetStats.averagePacketRate <= 240
-        ? packetStats.averagePacketRate
-        : 30;
-    const requestedFps = options.fps ?? 30;
-    const targetFps =
-      sourceFps >= 10
-        ? Math.max(15, Math.min(requestedFps, Math.round(sourceFps)))
-        : requestedFps;
+      fpsMetrics &&
+      Number.isFinite(fpsMetrics.bestGuessFrameRate) &&
+      fpsMetrics.bestGuessFrameRate > 1 &&
+      fpsMetrics.bestGuessFrameRate <= 240
+        ? fpsMetrics.bestGuessFrameRate
+        : Number.isFinite(videoStats.averagePacketRate) &&
+            videoStats.averagePacketRate > 1 &&
+            videoStats.averagePacketRate <= 240
+          ? videoStats.averagePacketRate
+          : options.fps ?? 30;
 
-    const { width, height } = getCanvasDimensions(
+    const requestedDims = getCanvasDimensions(
       aspectRatio,
       resolution,
       srcW,
       srcH,
     );
-    const bitrate = computeBitrate(width, height);
-    const totalFrames = Math.max(1, Math.ceil(duration * targetFps));
+
+    const estimatedTotalFrames = Math.max(
+      1,
+      videoStats.packetCount > 0
+        ? videoStats.packetCount
+        : Math.ceil(duration * sourceFps),
+    );
 
     onProgress?.({
       phase: 'preparing',
       progress: 0.03,
       currentFrame: 0,
-      totalFrames,
+      totalFrames: estimatedTotalFrames,
     });
 
-    const [videoConfig, audioBuffer] = await Promise.all([
-      findSupportedVideoConfig(width, height, targetFps, bitrate),
-      decodeVideoAudio(videoFile),
+    const sourceMetaForBitrate = {
+      width: srcW,
+      height: srcH,
+      videoBitrate: sourceVideoBitrate,
+    };
+
+    const [resolvedEncoder] = await Promise.all([
+      resolveEncoderConfigWithStepDown(
+        requestedDims.width,
+        requestedDims.height,
+        sourceFps,
+        quality,
+        sourceMetaForBitrate,
+      ),
       typeof document !== 'undefined' && 'fonts' in document
         ? document.fonts.ready
         : Promise.resolve(),
     ]);
     throwIfAborted(signal);
 
-    if (!videoConfig) {
+    if (!resolvedEncoder) {
       return null;
     }
 
-    const audioConfig = audioBuffer
-      ? await findSupportedAudioConfig(audioBuffer)
-      : null;
-    throwIfAborted(signal);
+    const { width, height, bitrate, config: videoConfig } = resolvedEncoder;
 
-    const target = new ArrayBufferTarget();
-    const muxer = new Muxer({
-      target,
-      video: {
-        codec: 'avc',
-        width,
-        height,
-      },
-      audio: audioConfig
-        ? {
-            codec: 'aac',
-            numberOfChannels: audioConfig.numberOfChannels,
-            sampleRate: audioConfig.sampleRate,
-          }
-        : undefined,
-      fastStart: 'in-memory',
-      firstTimestampBehavior: 'offset',
+    const format = new Mp4OutputFormat({ fastStart: 'in-memory' });
+    const target = new BufferTarget();
+    output = new Output({ format, target });
+
+    const videoPacketSource = new EncodedVideoPacketSource('avc');
+    output.addVideoTrack(videoPacketSource, {
+      averageBitrate: bitrate,
     });
 
+    // Audio track handling: prefer lossless direct packet passthrough
+    const supportedMp4Audio = format.getSupportedAudioCodecs();
+    const canPassthroughAudio =
+      Boolean(audioTrack) &&
+      audioCodec !== null &&
+      supportedMp4Audio.includes(audioCodec);
+
+    let audioPacketSource: EncodedAudioPacketSource | null = null;
+    let audioDecoderConfig: AudioDecoderConfig | null = null;
+    let audioBufferSource: AudioBufferSource | null = null;
+    let decodedAudioBuffer: AudioBuffer | null = null;
+
+    if (audioTrack && canPassthroughAudio && audioCodec) {
+      audioDecoderConfig = await audioTrack.getDecoderConfig();
+      audioPacketSource = new EncodedAudioPacketSource(audioCodec);
+      output.addAudioTrack(audioPacketSource, {
+        languageCode: audioLanguage,
+        decoderConfig: audioDecoderConfig ?? undefined,
+        averageBitrate: audioBitrate > 0 ? audioBitrate : undefined,
+      });
+    } else if (audioTrack) {
+      // Transcode MP4-incompatible audio codecs (e.g. WebM Vorbis/PCM)
+      decodedAudioBuffer = await decodeVideoAudio(videoFile);
+      throwIfAborted(signal);
+      if (decodedAudioBuffer) {
+        const transcodeCodec = (await canEncodeAudio('aac'))
+          ? 'aac'
+          : (await canEncodeAudio('opus'))
+            ? 'opus'
+            : null;
+        if (transcodeCodec) {
+          const targetAudioBitrate = Math.max(
+            128_000,
+            Math.min(256_000, audioBitrate > 0 ? audioBitrate : 192_000),
+          );
+          audioBufferSource = new AudioBufferSource({
+            codec: transcodeCodec,
+            bitrate: targetAudioBitrate,
+          });
+          output.addAudioTrack(audioBufferSource, {
+            languageCode: audioLanguage,
+          });
+        }
+      }
+    }
+
+    await output.start();
+    throwIfAborted(signal);
+
     let encoderError: Error | null = null;
+    let videoWriteChain = Promise.resolve();
 
     videoEncoder = new VideoEncoder({
       output: (chunk, meta) => {
-        muxer.addVideoChunk(chunk, meta);
+        const packet = EncodedPacket.fromEncodedChunk(chunk);
+        videoWriteChain = videoWriteChain
+          .then(() => videoPacketSource.add(packet, meta))
+          .catch((err) => {
+            if (!encoderError) {
+              encoderError =
+                err instanceof Error ? err : new Error(String(err));
+            }
+          });
       },
       error: (err) => {
-        encoderError = err instanceof Error ? err : new Error(String(err));
+        if (!encoderError) {
+          encoderError = err instanceof Error ? err : new Error(String(err));
+        }
       },
     });
     videoEncoder.configure({
       ...videoConfig,
       bitrate,
-      framerate: targetFps,
+      framerate: sourceFps,
     });
-
-    if (audioConfig) {
-      audioEncoder = new AudioEncoder({
-        output: (chunk, meta) => {
-          muxer.addAudioChunk(chunk, meta);
-        },
-        error: (err) => {
-          encoderError = err instanceof Error ? err : new Error(String(err));
-        },
-      });
-      audioEncoder.configure(audioConfig);
-    }
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -346,119 +691,115 @@ async function tryExportWithSequentialWebCodecs(
       hardwareAcceleration: 'prefer-hardware',
     });
 
-    const frameStep = 1 / targetFps;
-    const frameDurationUs = Math.round(1_000_000 / targetFps);
-    const renderWeight = audioEncoder ? 0.82 : 0.91;
+    const hasAudioWork = Boolean(audioPacketSource || audioBufferSource);
+    const renderWeight = hasAudioWork ? 0.84 : 0.91;
     const startWallMs = performance.now();
     let lastProgressEmitMs = 0;
 
     const emitRenderProgress = (completed: number, force = false) => {
       if (!onProgress) return;
       const now = performance.now();
-      if (!force && completed < totalFrames && now - lastProgressEmitMs < PROGRESS_THROTTLE_MS) {
+      const total = Math.max(estimatedTotalFrames, completed);
+      if (
+        !force &&
+        completed < total &&
+        now - lastProgressEmitMs < PROGRESS_THROTTLE_MS
+      ) {
         return;
       }
       lastProgressEmitMs = now;
       const elapsedSec = (now - startWallMs) / 1000;
       const rate = completed / Math.max(0.05, elapsedSec);
-      const remainingFrames = Math.max(0, totalFrames - completed);
+      const remainingFrames = Math.max(0, total - completed);
       const etaSeconds =
-        completed >= 3 ? Math.max(0, Math.round(remainingFrames / rate)) : undefined;
+        completed >= 3
+          ? Math.max(0, Math.round(remainingFrames / rate))
+          : undefined;
 
       onProgress({
         phase: 'rendering',
-        progress: 0.05 + renderWeight * Math.min(1, completed / totalFrames),
+        progress: 0.05 + renderWeight * Math.min(1, completed / total),
         currentFrame: completed,
-        totalFrames,
+        totalFrames: total,
         etaSeconds,
       });
     };
 
-    const activeVideoEncoder = videoEncoder;
-    const encodeSampleAtFrame = async (sample: VideoSample, idx: number) => {
-      throwIfAborted(signal);
-      if (encoderError) {
-        throw encoderError;
-      }
-
-      const timeSec = idx * frameStep;
-      renderVideoFrame(ctx, sample, width, height, fitMode);
-      renderSubtitleOverlay(ctx, cues, timeSec, style, width, height, {
-        aspectRatio,
-      });
-
-      while (activeVideoEncoder.encodeQueueSize > 8) {
-        throwIfAborted(signal);
-        if (encoderError) {
-          throw encoderError;
-        }
-        await waitMs(8);
-      }
-
-      const timestampUs = Math.round((idx * 1_000_000) / targetFps);
-      const frame = new VideoFrame(canvas, {
-        timestamp: timestampUs,
-        duration: frameDurationUs,
-      });
-
-      try {
-        activeVideoEncoder.encode(frame, {
-          keyFrame: idx % (targetFps * 2) === 0,
-        });
-      } finally {
-        frame.close();
-      }
-
-      emitRenderProgress(idx + 1);
-    };
-
-    let frameIndex = 0;
-    let lastSample: VideoSample | null = null;
+    let encodedFrameCount = 0;
+    let lastTimestampUs = -1;
+    let lastKeyFrameSec = -Infinity;
+    const defaultFrameDurationSec = 1 / sourceFps;
     const sampleIterator = sink.samples();
 
     try {
       for await (const sample of sampleIterator) {
-        throwIfAborted(signal);
-        if (encoderError) {
+        try {
+          throwIfAborted(signal);
+          if (encoderError) {
+            throw encoderError;
+          }
+
+          const relTimestampSec = Math.max(0, sample.timestamp - baseTimestamp);
+          const sampleDurationSec =
+            Number.isFinite(sample.duration) && sample.duration > 0
+              ? sample.duration
+              : defaultFrameDurationSec;
+
+          let timestampUs = Math.round(relTimestampSec * 1_000_000);
+          if (timestampUs <= lastTimestampUs) {
+            timestampUs = lastTimestampUs + 1;
+          }
+          lastTimestampUs = timestampUs;
+
+          const durationUs = Math.max(
+            1,
+            Math.round(sampleDurationSec * 1_000_000),
+          );
+
+          renderVideoFrame(ctx, sample, width, height, fitMode);
+          renderSubtitleOverlay(
+            ctx,
+            cues,
+            relTimestampSec,
+            style,
+            width,
+            height,
+            { aspectRatio },
+          );
+
+          while (videoEncoder.encodeQueueSize > 8) {
+            throwIfAborted(signal);
+            if (encoderError) {
+              throw encoderError;
+            }
+            await waitMs(8);
+          }
+
+          const frame = new VideoFrame(canvas, {
+            timestamp: timestampUs,
+            duration: durationUs,
+          });
+
+          const isKeyFrame =
+            encodedFrameCount === 0 ||
+            relTimestampSec - lastKeyFrameSec >= 2.0;
+          if (isKeyFrame) {
+            lastKeyFrameSec = relTimestampSec;
+          }
+
+          try {
+            videoEncoder.encode(frame, { keyFrame: isKeyFrame });
+          } finally {
+            frame.close();
+          }
+
+          encodedFrameCount += 1;
+          emitRenderProgress(encodedFrameCount);
+        } finally {
           sample.close();
-          throw encoderError;
-        }
-
-        const sampleStart = Math.max(0, sample.timestamp - firstTimestamp);
-
-        if (!lastSample) {
-          lastSample = sample;
-          continue;
-        }
-
-        // Encode all target output frames covered by `lastSample` before `sampleStart`
-        while (
-          frameIndex < totalFrames &&
-          frameIndex * frameStep < sampleStart - 1e-4
-        ) {
-          await encodeSampleAtFrame(lastSample, frameIndex);
-          frameIndex += 1;
-        }
-
-        lastSample.close();
-        lastSample = sample;
-
-        if (frameIndex >= totalFrames) {
-          break;
-        }
-      }
-
-      if (lastSample) {
-        while (frameIndex < totalFrames) {
-          await encodeSampleAtFrame(lastSample, frameIndex);
-          frameIndex += 1;
         }
       }
     } finally {
-      if (lastSample) {
-        lastSample.close();
-        lastSample = null;
-      }
       try {
         await sampleIterator.return?.();
       } catch {
@@ -466,107 +807,92 @@ async function tryExportWithSequentialWebCodecs(
       }
     }
 
-    if (frameIndex === 0) {
+    if (encodedFrameCount === 0) {
+      await output.cancel().catch(() => {});
       return null;
     }
 
-    emitRenderProgress(frameIndex, true);
+    emitRenderProgress(encodedFrameCount, true);
 
-    // Encode audio chunks if audio track is present
-    if (audioEncoder && audioBuffer && audioConfig) {
-      const channels = audioConfig.numberOfChannels;
-      const sampleRate = audioBuffer.sampleRate;
-      const totalSamples = audioBuffer.length;
-      const chunkFrames = 4096;
-      let lastAudioProgressMs = 0;
+    await videoEncoder.flush();
+    await videoWriteChain;
+    if (encoderError) {
+      throw encoderError;
+    }
+    videoPacketSource.close();
 
-      const channelData: Float32Array[] = [];
-      for (let c = 0; c < channels; c += 1) {
-        channelData.push(
-          audioBuffer.getChannelData(
-            Math.min(c, audioBuffer.numberOfChannels - 1),
-          ),
-        );
-      }
+    // Stream original audio packets losslessly or encode fallback audio buffer
+    const finalTotalFrames = Math.max(estimatedTotalFrames, encodedFrameCount);
+    if (audioTrack && audioPacketSource) {
+      onProgress?.({
+        phase: 'encoding',
+        progress: 0.9,
+        currentFrame: encodedFrameCount,
+        totalFrames: finalTotalFrames,
+        etaSeconds: 1,
+      });
 
-      for (let offset = 0; offset < totalSamples; offset += chunkFrames) {
-        throwIfAborted(signal);
-        if (encoderError) {
-          throw encoderError;
-        }
+      const audioPacketSink = new EncodedPacketSink(audioTrack);
+      const audioIter = audioPacketSink.packets();
+      let isFirstAudioPacket = true;
 
-        const frames = Math.min(chunkFrames, totalSamples - offset);
-        const planar = new Float32Array(frames * channels);
-        for (let c = 0; c < channels; c += 1) {
-          planar.set(
-            channelData[c].subarray(offset, offset + frames),
-            c * frames,
-          );
-        }
-
-        while (audioEncoder.encodeQueueSize > 16) {
+      try {
+        for await (const packet of audioIter) {
           throwIfAborted(signal);
-          if (encoderError) {
-            throw encoderError;
-          }
-          await waitMs(8);
+          const outPacket =
+            baseTimestamp > 0
+              ? packet.clone({ timestamp: packet.timestamp - baseTimestamp })
+              : packet;
+
+          await audioPacketSource.add(
+            outPacket,
+            isFirstAudioPacket && audioDecoderConfig
+              ? { decoderConfig: audioDecoderConfig }
+              : undefined,
+          );
+          isFirstAudioPacket = false;
         }
-
-        const audioData = new AudioData({
-          format: 'f32-planar',
-          sampleRate,
-          numberOfFrames: frames,
-          numberOfChannels: channels,
-          timestamp: Math.round((offset / sampleRate) * 1_000_000),
-          data: planar,
-        });
-
+      } finally {
         try {
-          audioEncoder.encode(audioData);
-        } finally {
-          audioData.close();
-        }
-
-        const now = performance.now();
-        const audioFraction = Math.min(1, (offset + frames) / totalSamples);
-        if (audioFraction >= 1 || now - lastAudioProgressMs >= PROGRESS_THROTTLE_MS) {
-          lastAudioProgressMs = now;
-          onProgress?.({
-            phase: 'encoding',
-            progress: 0.87 + 0.08 * audioFraction,
-            currentFrame: totalFrames,
-            totalFrames,
-            etaSeconds: Math.max(0, Math.round((1 - audioFraction) * 2)),
-          });
+          await audioIter.return?.();
+        } catch {
+          // Ignore iterator teardown error
         }
       }
+
+      audioPacketSource.close();
+    } else if (audioBufferSource && decodedAudioBuffer) {
+      onProgress?.({
+        phase: 'encoding',
+        progress: 0.9,
+        currentFrame: encodedFrameCount,
+        totalFrames: finalTotalFrames,
+        etaSeconds: 1,
+      });
+      await audioBufferSource.add(decodedAudioBuffer);
+      audioBufferSource.close();
     }
 
     onProgress?.({
       phase: 'finalizing',
       progress: 0.96,
-      currentFrame: totalFrames,
-      totalFrames,
+      currentFrame: encodedFrameCount,
+      totalFrames: finalTotalFrames,
       etaSeconds: 0,
     });
 
-    await videoEncoder.flush();
-    if (audioEncoder) {
-      await audioEncoder.flush();
-    }
+    await output.finalize();
 
-    if (encoderError) {
-      throw encoderError;
+    if (!target.buffer) {
+      throw new Error('MP4 muxing produced an empty buffer.');
     }
-
-    muxer.finalize();
 
     const blob = new Blob([target.buffer], { type: 'video/mp4' });
     onProgress?.({
       phase: 'done',
       progress: 1,
-      currentFrame: totalFrames,
-      totalFrames,
+      currentFrame: encodedFrameCount,
+      totalFrames: finalTotalFrames,
       etaSeconds: 0,
     });
 
@@ -575,17 +901,15 @@ async function tryExportWithSequentialWebCodecs(
       extension: 'mp4',
       mimeType: 'video/mp4',
     };
+  } catch (err) {
+    if (output && output.state !== 'finalized' && output.state !== 'canceled') {
+      await output.cancel().catch(() => {});
+    }
+    throw err;
   } finally {
     try {
       if (videoEncoder && videoEncoder.state !== 'closed') {
         videoEncoder.close();
-      }
-    } catch {
-      // Ignore close error
-    }
-    try {
-      if (audioEncoder && audioEncoder.state !== 'closed') {
-        audioEncoder.close();
       }
     } catch {
       // Ignore close error
@@ -679,12 +1003,15 @@ async function exportWithMediaRecorder(
     aspectRatio,
     fitMode,
     resolution,
+    quality = 'original',
     onProgress,
     signal,
   } = options;
-  const fps = options.fps ?? 30;
 
   throwIfAborted(signal);
+
+  const sourceMeta = await inspectVideoMetadata(videoFile).catch(() => null);
+  const fps = options.fps ?? (sourceMeta && sourceMeta.fps > 1 ? sourceMeta.fps : 30);
 
   const objectUrl = URL.createObjectURL(videoFile);
   let video: HTMLVideoElement | null = null;
@@ -697,7 +1024,13 @@ async function exportWithMediaRecorder(
       video.videoWidth,
       video.videoHeight,
     );
-    const bitrate = computeBitrate(width, height);
+    const bitrate = computeTargetVideoBitrate(
+      width,
+      height,
+      fps,
+      quality,
+      sourceMeta,
+    );
 
     if (typeof document !== 'undefined' && 'fonts' in document) {
       await document.fonts.ready;
@@ -719,6 +1052,7 @@ async function exportWithMediaRecorder(
     const canvasStream = canvas.captureStream(fps);
     const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
+    // Capture audio at full volume via Web Audio API WITHOUT playing to speakers
     let audioCtx: AudioContext | null = null;
     try {
       const AudioCtx =
@@ -727,6 +1061,9 @@ async function exportWithMediaRecorder(
           .webkitAudioContext;
       if (AudioCtx) {
         audioCtx = new AudioCtx();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume().catch(() => {});
+        }
         const source = audioCtx.createMediaElementSource(video);
         const destination = audioCtx.createMediaStreamDestination();
         source.connect(destination);
@@ -737,9 +1074,20 @@ async function exportWithMediaRecorder(
     }
 
     const combinedStream = new MediaStream(tracks);
+    const audioBitsPerSecond =
+      sourceMeta && sourceMeta.audioBitrate > 0
+        ? Math.max(128_000, Math.min(320_000, sourceMeta.audioBitrate))
+        : 192_000;
     const recorderOptions: MediaRecorderOptions = supported
-      ? { mimeType, videoBitsPerSecond: bitrate }
-      : { videoBitsPerSecond: bitrate };
+      ? {
+          mimeType,
+          videoBitsPerSecond: bitrate,
+          audioBitsPerSecond,
+        }
+      : {
+          videoBitsPerSecond: bitrate,
+          audioBitsPerSecond,
+        };
     const recorder = new MediaRecorder(combinedStream, recorderOptions);
 
     const chunks: BlobPart[] = [];
@@ -834,7 +1182,10 @@ async function exportWithMediaRecorder(
         if (now - lastProgressEmitMs >= PROGRESS_THROTTLE_MS) {
           lastProgressEmitMs = now;
           const ratio = Math.min(1, currentTime / duration);
-          const currentFrame = Math.min(totalFrames, Math.round(ratio * totalFrames));
+          const currentFrame = Math.min(
+            totalFrames,
+            Math.round(ratio * totalFrames),
+          );
           const elapsedSec = (now - startWallMs) / 1000;
           const etaSeconds =
             ratio > 0.05
@@ -855,8 +1206,11 @@ async function exportWithMediaRecorder(
         }
       };
 
+      // Unmute element so MediaElementAudioSourceNode receives full audio signal
+      // (routed only to MediaStreamDestination, never to speakers)
       activeVideo.currentTime = 0;
-      activeVideo.muted = audioCtx ? false : true;
+      activeVideo.muted = false;
+      activeVideo.volume = 1;
       recorder.start(250);
 
       activeVideo
@@ -911,7 +1265,7 @@ export async function exportSubtitledVideo(
     if (err instanceof Error && err.name === 'AbortError') {
       throw err;
     }
-    // Automatic fallback to sequential MediaRecorder if format/browser fails WebCodecs demux/decode
+    // Automatic fallback to sequential MediaRecorder if format/browser fails WebCodecs
   }
 
   return exportWithMediaRecorder(options);

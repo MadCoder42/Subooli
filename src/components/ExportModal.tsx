@@ -7,17 +7,23 @@ import {
   AlertCircle,
   CheckCircle2,
   Square,
+  Info,
 } from 'lucide-react';
 import { useI18n } from '../i18n/LanguageContext';
 import type {
   AspectRatioMode,
   ExportProgress,
+  ExportQuality,
   ExportResolution,
+  SourceVideoMetadata,
   SubtitleCue,
   SubtitleStyle,
   VideoFitMode,
 } from '../types/subtitle';
-import { exportSubtitledVideo } from '../engine/videoExporter';
+import {
+  exportSubtitledVideo,
+  inspectVideoMetadata,
+} from '../engine/videoExporter';
 import {
   downloadBlob,
   downloadTextFile,
@@ -36,6 +42,23 @@ interface ExportModalProps {
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
+function formatFps(fps: number): string {
+  if (!Number.isFinite(fps) || fps <= 0) return '—';
+  const roundedInt = Math.round(fps);
+  if (Math.abs(fps - roundedInt) < 0.08) {
+    return String(roundedInt);
+  }
+  return fps.toFixed(2);
+}
+
+function formatBitrateMbps(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return '';
+  if (bps < 1_000_000) {
+    return `${Math.round(bps / 1000)} kbps`;
+  }
+  return `${(bps / 1_000_000).toFixed(1)} Mbps`;
+}
+
 export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   videoFile,
@@ -49,7 +72,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const { lang } = useI18n();
   const isFa = lang === 'fa';
 
-  const [resolution, setResolution] = useState<ExportResolution>('1080p');
+  const [resolution, setResolution] = useState<ExportResolution>('original');
+  const [quality, setQuality] = useState<ExportQuality>('original');
+  const [sourceMeta, setSourceMeta] = useState<SourceVideoMetadata | null>(
+    null
+  );
+  const [isInspecting, setIsInspecting] = useState(false);
+
   const [isExporting, setIsExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -63,6 +92,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, isExporting, onClose]);
+
+  // Inspect source video metadata whenever modal opens with a video file
+  useEffect(() => {
+    if (!open || !videoFile) {
+      setSourceMeta(null);
+      setIsInspecting(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsInspecting(true);
+    setSourceMeta(null);
+
+    inspectVideoMetadata(videoFile)
+      .then((meta) => {
+        if (!cancelled) setSourceMeta(meta);
+      })
+      .catch(() => {
+        if (!cancelled) setSourceMeta(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsInspecting(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, videoFile]);
 
   if (!open) return null;
 
@@ -92,7 +149,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         aspectRatio,
         fitMode,
         resolution,
-        fps: 30,
+        quality,
         signal: controller.signal,
         onProgress: (p) => setProgress(p),
       });
@@ -161,6 +218,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           ? 'پس‌زمینه تار'
           : 'Blur';
 
+  const specParts: string[] = [];
+  if (sourceMeta) {
+    if (sourceMeta.width > 0 && sourceMeta.height > 0) {
+      specParts.push(`${sourceMeta.width}×${sourceMeta.height}`);
+    }
+    if (sourceMeta.fps > 0) {
+      specParts.push(`${formatFps(sourceMeta.fps)} fps`);
+    }
+    if (sourceMeta.videoBitrate > 0) {
+      specParts.push(formatBitrateMbps(sourceMeta.videoBitrate));
+    }
+    if (sourceMeta.hasAudio) {
+      const codecLabel = (sourceMeta.audioCodec || 'Audio').toUpperCase();
+      const audioKbps =
+        sourceMeta.audioBitrate > 0
+          ? ` ${Math.round(sourceMeta.audioBitrate / 1000)} kbps`
+          : '';
+      specParts.push(`${codecLabel}${audioKbps}`);
+    } else {
+      specParts.push(isFa ? 'بدون صدا' : 'No audio');
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
@@ -198,7 +278,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div className="flex items-center gap-2">
                 <Film className="w-4 h-4 text-[var(--accent)]" />
                 <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  {isFa ? 'خروجی ویدیو با زیرنویس چسبیده (MP4)' : 'Burned-in Video (MP4)'}
+                  {isFa
+                    ? 'خروجی ویدیو با زیرنویس چسبیده (MP4)'
+                    : 'Burned-in Video (MP4)'}
                 </span>
               </div>
               <span className="text-xs tabular-nums text-[var(--text-secondary)]">
@@ -206,17 +288,42 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </span>
             </div>
 
+            {/* Minimal Source Video Specs Bar */}
+            {videoFile && (isInspecting || specParts.length > 0) && (
+              <div
+                data-source-specs="true"
+                className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs"
+              >
+                <span className="flex items-center gap-1.5 text-[var(--text-muted)] shrink-0">
+                  <Info className="w-3.5 h-3.5" />
+                  <span>{isFa ? 'ویدیوی اصلی' : 'Source'}</span>
+                </span>
+                {isInspecting ? (
+                  <span className="text-[var(--text-muted)] animate-pulse">
+                    {isFa ? 'در حال بررسی مشخصات...' : 'Inspecting source...'}
+                  </span>
+                ) : (
+                  <span
+                    dir="ltr"
+                    className="tabular-nums font-medium text-[var(--text-primary)] truncate"
+                  >
+                    {specParts.join(' · ')}
+                  </span>
+                )}
+              </div>
+            )}
+
             {/* Resolution Selector */}
             <div className="space-y-1.5">
               <span className="block text-xs text-[var(--text-secondary)]">
-                {isFa ? 'کیفیت خروجی' : 'Export Resolution'}
+                {isFa ? 'رزولوشن خروجی' : 'Export Resolution'}
               </span>
               <div className="grid grid-cols-3 bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
                 {(
                   [
-                    { id: '720p', label: '720p' },
-                    { id: '1080p', label: '1080p' },
                     { id: 'original', label: isFa ? 'اصلی' : 'Original' },
+                    { id: '1080p', label: '1080p' },
+                    { id: '720p', label: '720p' },
                   ] as Array<{ id: ExportResolution; label: string }>
                 ).map((opt) => (
                   <button
@@ -237,61 +344,102 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             </div>
 
+            {/* Quality / Bitrate Selector */}
+            <div className="space-y-1.5">
+              <span className="block text-xs text-[var(--text-secondary)]">
+                {isFa ? 'کیفیت و بیت‌ریت' : 'Quality & Bitrate'}
+              </span>
+              <div className="grid grid-cols-3 bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
+                {(
+                  [
+                    {
+                      id: 'original',
+                      label: isFa ? 'مطابق اصلی' : 'Match Original',
+                    },
+                    { id: 'high', label: isFa ? 'بالا' : 'High' },
+                    { id: 'compact', label: isFa ? 'کم‌حجم' : 'Compact' },
+                  ] as Array<{ id: ExportQuality; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => setQuality(opt.id)}
+                    aria-pressed={quality === opt.id}
+                    className={`h-8 rounded-md text-xs font-medium cursor-pointer transition-[background-color,color] duration-150 ${
+                      quality === opt.id
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                {isFa
+                  ? 'نرخ فریم اصلی حفظ می‌شود و صدا بدون افت کیفیت و با بیت‌ریت اصلی کپی می‌شود.'
+                  : 'Original frame rate is preserved and audio is copied losslessly without re-encoding.'}
+              </p>
+            </div>
+
             {/* Progress Bar */}
-            {progress && (() => {
-              const pct = Math.min(
-                100,
-                Math.max(
-                  0,
-                  Math.round(
-                    progress.progress <= 1
-                      ? progress.progress * 100
-                      : progress.progress
+            {progress &&
+              (() => {
+                const pct = Math.min(
+                  100,
+                  Math.max(
+                    0,
+                    Math.round(
+                      progress.progress <= 1
+                        ? progress.progress * 100
+                        : progress.progress
+                    )
                   )
-                )
-              );
-              return (
-              <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-[var(--text-primary)] flex items-center gap-1.5">
-                    {progress.phase === 'done' && (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--success)]" />
-                    )}
-                    <span>{phaseText(progress.phase)}</span>
-                  </span>
-                  <span className="tabular-nums font-semibold text-[var(--accent)]">
-                    {pct}%
-                  </span>
-                </div>
-
-                <div className="h-1.5 rounded-full bg-[var(--bg-surface)] overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-[width] duration-150"
-                    style={{
-                      width: `${Math.max(2, pct)}%`,
-                      background:
-                        'linear-gradient(90deg, var(--accent) 0%, var(--accent-2) 100%)',
-                    }}
-                  />
-                </div>
-
-                {progress.totalFrames > 0 && (
-                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)] tabular-nums">
-                    <span>
-                      {isFa ? 'فریم' : 'Frame'} {progress.currentFrame} /{' '}
-                      {progress.totalFrames}
-                    </span>
-                    {progress.etaSeconds !== undefined && progress.etaSeconds > 0 && (
-                      <span>
-                        ~{Math.ceil(progress.etaSeconds)}s{' '}
-                        {isFa ? 'باقیمانده' : 'left'}
+                );
+                return (
+                  <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-[var(--text-primary)] flex items-center gap-1.5">
+                        {progress.phase === 'done' && (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[var(--success)]" />
+                        )}
+                        <span>{phaseText(progress.phase)}</span>
                       </span>
+                      <span className="tabular-nums font-semibold text-[var(--accent)]">
+                        {pct}%
+                      </span>
+                    </div>
+
+                    <div className="h-1.5 rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-150"
+                        style={{
+                          width: `${Math.max(2, pct)}%`,
+                          background:
+                            'linear-gradient(90deg, var(--accent) 0%, var(--accent-2) 100%)',
+                        }}
+                      />
+                    </div>
+
+                    {progress.totalFrames > 0 && (
+                      <div className="flex items-center justify-between text-xs text-[var(--text-muted)] tabular-nums">
+                        <span>
+                          {isFa ? 'فریم' : 'Frame'} {progress.currentFrame} /{' '}
+                          {progress.totalFrames}
+                        </span>
+                        {progress.etaSeconds !== undefined &&
+                          progress.etaSeconds > 0 && (
+                            <span>
+                              ~{Math.ceil(progress.etaSeconds)}s{' '}
+                              {isFa ? 'باقیمانده' : 'left'}
+                            </span>
+                          )}
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
-              );
-            })()}
+                );
+              })()}
 
             {errorMsg && (
               <div className="p-3 rounded-xl bg-[var(--danger)]/10 border border-[var(--danger)]/30 flex items-start gap-2 text-xs text-[var(--danger)]">

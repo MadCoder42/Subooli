@@ -151,7 +151,7 @@ function drawSourceToContext(
 
 const RTL_CHAR_REGEX = /[\u0590-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
-function toEvenDimension(value: number, maxDim = 1920): number {
+function toEvenDimension(value: number, maxDim = 3840): number {
   const clamped = Math.max(2, Math.min(maxDim, Math.round(value)));
   return clamped % 2 === 0 ? clamped : Math.max(2, clamped - 1);
 }
@@ -162,39 +162,57 @@ export function getCanvasDimensions(
   sourceWidth?: number,
   sourceHeight?: number,
 ): { width: number; height: number } {
-  if (aspectRatio === '9:16') {
-    if (resolution === '720p') {
-      return { width: 720, height: 1280 };
-    }
-    if (resolution === '1080p') {
-      return { width: 1080, height: 1920 };
-    }
-    if (
-      sourceWidth &&
-      sourceHeight &&
-      sourceWidth > 0 &&
-      sourceHeight > 0
-    ) {
-      const targetHeight = toEvenDimension(Math.max(360, sourceHeight), 1920);
-      const targetWidth = toEvenDimension((targetHeight * 9) / 16, 1080);
-      return { width: targetWidth, height: targetHeight };
-    }
-    return { width: 1080, height: 1920 };
+  if (resolution === '720p') {
+    return aspectRatio === '9:16'
+      ? { width: 720, height: 1280 }
+      : { width: 1280, height: 720 };
   }
 
-  // 16:9
-  if (resolution === '720p') {
-    return { width: 1280, height: 720 };
-  }
   if (resolution === '1080p') {
-    return { width: 1920, height: 1080 };
+    return aspectRatio === '9:16'
+      ? { width: 1080, height: 1920 }
+      : { width: 1920, height: 1080 };
   }
-  if (sourceWidth && sourceHeight && sourceWidth > 0 && sourceHeight > 0) {
-    const targetWidth = toEvenDimension(Math.max(360, sourceWidth), 1920);
-    const targetHeight = toEvenDimension((targetWidth * 9) / 16, 1080);
+
+  // resolution === 'original'
+  if (
+    sourceWidth &&
+    sourceHeight &&
+    sourceWidth > 0 &&
+    sourceHeight > 0
+  ) {
+    const targetAspect = aspectRatio === '9:16' ? 9 / 16 : 16 / 9;
+    const srcAspect = sourceWidth / sourceHeight;
+    const sameOrientation =
+      (aspectRatio === '9:16' && sourceHeight >= sourceWidth) ||
+      (aspectRatio === '16:9' && sourceWidth >= sourceHeight);
+    const withinAspectTolerance =
+      Math.abs(srcAspect - targetAspect) / targetAspect <= 0.08;
+
+    if (sameOrientation && withinAspectTolerance) {
+      const maxSourceDim = Math.max(sourceWidth, sourceHeight);
+      const scaleFactor = maxSourceDim > 3840 ? 3840 / maxSourceDim : 1;
+      return {
+        width: toEvenDimension(sourceWidth * scaleFactor, 3840),
+        height: toEvenDimension(sourceHeight * scaleFactor, 3840),
+      };
+    }
+
+    // User intentionally converted aspect ratio: preserve native pixel scale up to 3840
+    const maxSourceDim = Math.max(sourceWidth, sourceHeight);
+    if (aspectRatio === '9:16') {
+      const targetHeight = toEvenDimension(Math.max(360, maxSourceDim), 3840);
+      const targetWidth = toEvenDimension((targetHeight * 9) / 16, 2160);
+      return { width: targetWidth, height: targetHeight };
+    }
+    const targetWidth = toEvenDimension(Math.max(360, maxSourceDim), 3840);
+    const targetHeight = toEvenDimension((targetWidth * 9) / 16, 2160);
     return { width: targetWidth, height: targetHeight };
   }
-  return { width: 1920, height: 1080 };
+
+  return aspectRatio === '9:16'
+    ? { width: 1080, height: 1920 }
+    : { width: 1920, height: 1080 };
 }
 
 function drawRoundedRectPath(

@@ -168,6 +168,23 @@ export interface BuiltinFont {
 
 export type ExportResolution = '720p' | '1080p' | 'original';
 
+export type ExportQuality = 'original' | 'high' | 'compact';
+
+export interface SourceVideoMetadata {
+  width: number;
+  height: number;
+  duration: number;
+  fps: number;
+  videoBitrate: number; // bits/sec
+  videoCodec: string | null;
+  hasAudio: boolean;
+  audioCodec: string | null;
+  audioBitrate: number; // bits/sec
+  audioSampleRate: number | null;
+  audioChannels: number | null;
+  fileSize: number;
+}
+
 export interface ExportProgress {
   phase: 'preparing' | 'rendering' | 'encoding' | 'finalizing' | 'done';
   progress: number;

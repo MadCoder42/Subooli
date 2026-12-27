@@ -17,6 +17,7 @@ import {
   getCanvasDimensions,
   renderSubtitleOverlay,
 } from '../engine/subtitleRenderer';
+import { computeTargetVideoBitrate } from '../engine/videoExporter';
 import type { SubtitleCue } from '../types/subtitle';
 
 describe('subtitleExporter timestamps', () => {
@@ -125,17 +126,74 @@ describe('getCanvasDimensions', () => {
     });
   });
 
-  it('clamps original resolution to max 1920 and always produces even integers', () => {
+  it('preserves 4K original resolution up to 3840 and handles aspect conversion with even integers', () => {
     const vertical4k = getCanvasDimensions('9:16', 'original', 2160, 3840);
-    expect(vertical4k.height).toBeLessThanOrEqual(1920);
-    expect(vertical4k.width % 2).toBe(0);
-    expect(vertical4k.height % 2).toBe(0);
-    expect(vertical4k).toEqual({ width: 1080, height: 1920 });
+    expect(vertical4k).toEqual({ width: 2160, height: 3840 });
+
+    const landscape4k = getCanvasDimensions('16:9', 'original', 3840, 2160);
+    expect(landscape4k).toEqual({ width: 3840, height: 2160 });
+
+    const ultraWideClamped = getCanvasDimensions('16:9', 'original', 5120, 2880);
+    expect(ultraWideClamped.width).toBeLessThanOrEqual(3840);
+    expect(ultraWideClamped.width % 2).toBe(0);
+    expect(ultraWideClamped.height % 2).toBe(0);
+    expect(ultraWideClamped).toEqual({ width: 3840, height: 2160 });
 
     const landscapeOdd = getCanvasDimensions('16:9', 'original', 1441, 811);
-    expect(landscapeOdd.width).toBeLessThanOrEqual(1920);
+    expect(landscapeOdd.width).toBeLessThanOrEqual(3840);
     expect(landscapeOdd.width % 2).toBe(0);
     expect(landscapeOdd.height % 2).toBe(0);
+    expect(landscapeOdd).toEqual({ width: 1440, height: 810 });
+
+    // Aspect conversion: 16:9 source -> 9:16 output preserves native pixel scale
+    const convertedToVertical = getCanvasDimensions('9:16', 'original', 1920, 1080);
+    expect(convertedToVertical).toEqual({ width: 1080, height: 1920 });
+
+    // Aspect conversion: 9:16 source -> 16:9 output preserves native pixel scale
+    const convertedToLandscape = getCanvasDimensions('16:9', 'original', 1080, 1920);
+    expect(convertedToLandscape).toEqual({ width: 1920, height: 1080 });
+  });
+});
+
+describe('computeTargetVideoBitrate', () => {
+  it('matches source bitrate on original quality and scales by pixel ratio', () => {
+    expect(
+      computeTargetVideoBitrate(1920, 1080, 24, 'original', {
+        width: 1920,
+        height: 1080,
+        videoBitrate: 18_000_000,
+      }),
+    ).toBe(18_000_000);
+
+    // Downscaling 4K 32 Mbps -> 1080p scales by 1/4 pixel area -> 8 Mbps
+    expect(
+      computeTargetVideoBitrate(1920, 1080, 24, 'original', {
+        width: 3840,
+        height: 2160,
+        videoBitrate: 32_000_000,
+      }),
+    ).toBe(8_000_000);
+
+    // Clamps extreme values cleanly
+    expect(
+      computeTargetVideoBitrate(1920, 1080, 30, 'original', {
+        width: 1920,
+        height: 1080,
+        videoBitrate: 120_000_000,
+      }),
+    ).toBe(60_000_000);
+  });
+
+  it('computes sensible bitrates for original fallback, high, and compact presets', () => {
+    const origFallback = computeTargetVideoBitrate(1920, 1080, 30, 'original', null);
+    const high = computeTargetVideoBitrate(1920, 1080, 30, 'high');
+    const compact = computeTargetVideoBitrate(1920, 1080, 30, 'compact');
+
+    expect(origFallback).toBeGreaterThan(7_000_000);
+    expect(high).toBeGreaterThan(origFallback);
+    expect(compact).toBeLessThan(origFallback);
+    expect(compact).toBeGreaterThanOrEqual(1_500_000);
+    expect(high).toBeLessThanOrEqual(45_000_000);
   });
 });
 
