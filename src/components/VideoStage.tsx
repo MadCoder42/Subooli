@@ -375,8 +375,6 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
     active: boolean;
   } | null>(null);
 
-  const demoTimeRef = useRef(liveTimeRef.current || 0);
-  const lastFrameTsRef = useRef<number | null>(null);
   const forceRedrawRef = useRef(true);
   const forceBlurRedrawRef = useRef(true);
 
@@ -433,18 +431,16 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
 
   // Handle explicit external seeks (from editor word click, keyboard shortcuts, AI generation)
   useEffect(() => {
-    if (!seekTrigger) return;
+    if (!seekTrigger || !videoUrl) return;
     const effDur =
-      videoRef.current && videoUrl && videoRef.current.duration
+      videoRef.current && videoRef.current.duration
         ? videoRef.current.duration
         : duration > 0
           ? duration
-          : 8;
+          : 0;
     const target = Math.max(0, Math.min(seekTrigger.time, effDur));
-    if (videoRef.current && videoUrl) {
+    if (videoRef.current) {
       videoRef.current.currentTime = target;
-    } else {
-      demoTimeRef.current = target;
     }
     liveTimeRef.current = target;
     forceRedrawRef.current = true;
@@ -466,8 +462,6 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
         liveTimeRef.current = t;
         onTimeUpdate(t);
       }
-    } else if (!isPlaying) {
-      onTimeUpdate(demoTimeRef.current);
     }
   }, [isPlaying, videoUrl, onPlayingChange, onTimeUpdate, liveTimeRef]);
 
@@ -506,37 +500,20 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
       const canvas = canvasRef.current;
       const vid = videoRef.current;
       const s = stateRef.current;
-      const effDur = s.duration > 0 ? s.duration : 8;
+      const effDur = s.hasVideo && s.duration > 0 ? s.duration : 0;
 
-      let t = liveTimeRef.current;
-
-      if (s.hasVideo && vid) {
-        t = vid.currentTime;
-      } else {
-        if (s.isPlaying) {
-          if (lastFrameTsRef.current !== null) {
-            const dt = Math.min(0.1, (ts - lastFrameTsRef.current) / 1000);
-            demoTimeRef.current =
-              (demoTimeRef.current + dt * s.playbackRate) % effDur;
-          }
-          lastFrameTsRef.current = ts;
-          t = demoTimeRef.current;
-        } else {
-          lastFrameTsRef.current = null;
-          t = demoTimeRef.current;
-        }
-      }
-
+      const t = s.hasVideo && vid ? vid.currentTime : 0;
       liveTimeRef.current = t;
 
       // 1. Update playback bar directly in DOM (zero React re-renders)
       updatePlaybackBarDom(t, effDur);
 
-      // 2. Throttled App time sync (only on active cue change or every 250ms while playing)
-      const activeCueId = findActiveCueId(s.cues, t);
+      // 2. Throttled App time sync (only when video is loaded)
+      const activeCueId = s.hasVideo ? findActiveCueId(s.cues, t) : null;
       if (
-        activeCueId !== lastNotifyCueId ||
-        (s.isPlaying && ts - lastNotifyTs >= TIME_NOTIFY_INTERVAL_MS)
+        s.hasVideo &&
+        (activeCueId !== lastNotifyCueId ||
+          (s.isPlaying && ts - lastNotifyTs >= TIME_NOTIFY_INTERVAL_MS))
       ) {
         lastNotifyCueId = activeCueId;
         lastNotifyTs = ts;
@@ -566,7 +543,7 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
         }
       }
 
-      // 4. Dirty-checked transparent subtitle overlay canvas
+      // 4. Dirty-checked transparent subtitle overlay canvas (no subtitles drawn when no video loaded)
       if (canvas) {
         const effectiveSafeZone = s.isFullscreen ? false : s.showSafeZone;
         const snapX = s.isFullscreen ? false : Boolean(s.snapGuides.centerX);
@@ -583,7 +560,7 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
           lastSubDraw.w !== canvas.width ||
           lastSubDraw.h !== canvas.height;
 
-        const timeChanged = Math.abs(t - lastSubDraw.t) >= 0.002;
+        const timeChanged = s.hasVideo && Math.abs(t - lastSubDraw.t) >= 0.002;
         const cueActivityChanged = activeCueId !== lastSubDraw.activeCueId;
         const needsSubtitleDraw =
           propsChanged ||
@@ -595,26 +572,27 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
           if (ctx) {
             if (s.hasVideo) {
               ctx.clearRect(0, 0, canvas.width, canvas.height);
+              const result = renderSubtitleOverlay(
+                ctx,
+                s.cues,
+                t,
+                s.style,
+                canvas.width,
+                canvas.height,
+                {
+                  showSafeZone: effectiveSafeZone,
+                  aspectRatio: s.aspectRatio,
+                  showSnapGuides: s.isFullscreen
+                    ? { centerX: false, centerY: false }
+                    : s.snapGuides,
+                }
+              );
+              boundsRef.current = result.bounds;
             } else {
+              // Empty studio stage: no subtitle overlay until a video is loaded
               renderVideoFrame(ctx, null, canvas.width, canvas.height, s.fitMode);
+              boundsRef.current = null;
             }
-
-            const result = renderSubtitleOverlay(
-              ctx,
-              s.cues,
-              t,
-              s.style,
-              canvas.width,
-              canvas.height,
-              {
-                showSafeZone: effectiveSafeZone,
-                aspectRatio: s.aspectRatio,
-                showSnapGuides: s.isFullscreen
-                  ? { centerX: false, centerY: false }
-                  : s.snapGuides,
-              }
-            );
-            boundsRef.current = result.bounds;
 
             lastSubDraw = {
               t,
@@ -797,12 +775,11 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
   };
 
   const handleScrub = (value: number) => {
-    const effDur = duration > 0 ? duration : 8;
+    if (!videoUrl || duration <= 0) return;
+    const effDur = duration;
     const target = Math.max(0, Math.min(value, effDur));
-    if (videoRef.current && videoUrl) {
+    if (videoRef.current) {
       videoRef.current.currentTime = target;
-    } else {
-      demoTimeRef.current = target;
     }
     liveTimeRef.current = target;
     forceRedrawRef.current = true;
@@ -824,7 +801,7 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
     setFsControlsVisible((visible) => !visible);
   };
 
-  const effectiveDuration = duration > 0 ? duration : 8;
+  const effectiveDuration = videoUrl && duration > 0 ? duration : 0;
 
   return (
     <section
@@ -1151,11 +1128,12 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
           {/* Play / Pause */}
           <button
             type="button"
+            disabled={!videoUrl}
             onClick={() => onPlayingChange(!isPlaying)}
             aria-label={
               isPlaying ? (isFa ? 'توقف' : 'Pause') : isFa ? 'پخش' : 'Play'
             }
-            className="w-8 h-8 rounded-lg flex items-center justify-center bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shrink-0 cursor-pointer transition-[background-color,transform] duration-150 active:scale-95"
+            className="w-8 h-8 rounded-lg flex items-center justify-center bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-[background-color,transform,opacity] duration-150 active:scale-95"
           >
             {isPlaying ? (
               <Pause className="w-4 h-4 fill-current" />
@@ -1197,31 +1175,32 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
                 isFullscreen ? 'bg-white/20' : 'bg-[var(--bg-elevated)]'
               }`}
             >
-              {cues.map((cue) => {
-                const leftPct = Math.min(
-                  100,
-                  (cue.start / effectiveDuration) * 100
-                );
-                const widthPct = Math.max(
-                  0.8,
-                  Math.min(
-                    100 - leftPct,
-                    ((cue.end - cue.start) / effectiveDuration) * 100
-                  )
-                );
-                return (
-                  <span
-                    key={cue.id}
-                    className="absolute top-0 bottom-0 bg-[var(--accent)]/40"
-                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                  />
-                );
-              })}
+              {effectiveDuration > 0 &&
+                cues.map((cue) => {
+                  const leftPct = Math.min(
+                    100,
+                    (cue.start / effectiveDuration) * 100
+                  );
+                  const widthPct = Math.max(
+                    0.8,
+                    Math.min(
+                      100 - leftPct,
+                      ((cue.end - cue.start) / effectiveDuration) * 100
+                    )
+                  );
+                  return (
+                    <span
+                      key={cue.id}
+                      className="absolute top-0 bottom-0 bg-[var(--accent)]/40"
+                      style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                    />
+                  );
+                })}
               <span
                 ref={scrubberProgressRef}
                 className="absolute top-0 bottom-0 left-0 bg-[var(--accent)]"
                 style={{
-                  width: `${Math.min(100, (liveTimeRef.current / effectiveDuration) * 100)}%`,
+                  width: `${effectiveDuration > 0 ? Math.min(100, (liveTimeRef.current / effectiveDuration) * 100) : 0}%`,
                 }}
               />
             </div>
@@ -1230,9 +1209,14 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
               ref={scrubberInputRef}
               type="range"
               min={0}
-              max={effectiveDuration}
+              max={effectiveDuration || 1}
               step={0.02}
-              defaultValue={Math.min(liveTimeRef.current, effectiveDuration)}
+              disabled={!videoUrl}
+              defaultValue={
+                effectiveDuration > 0
+                  ? Math.min(liveTimeRef.current, effectiveDuration)
+                  : 0
+              }
               onPointerDown={() => {
                 isScrubbingRef.current = true;
               }}
@@ -1244,7 +1228,7 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
               }}
               onChange={(e) => handleScrub(parseFloat(e.target.value))}
               aria-label={isFa ? 'موقعیت پخش ویدیو' : 'Video playback timeline'}
-              className="relative z-10 w-full h-5 opacity-0 cursor-pointer"
+              className="relative z-10 w-full h-5 opacity-0 cursor-pointer disabled:cursor-not-allowed"
             />
 
             {/* Thumb indicator */}
@@ -1252,7 +1236,7 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
               ref={scrubberThumbRef}
               className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[var(--accent)] shadow-sm"
               style={{
-                left: `${Math.min(100, (liveTimeRef.current / effectiveDuration) * 100)}%`,
+                left: `${effectiveDuration > 0 ? Math.min(100, (liveTimeRef.current / effectiveDuration) * 100) : 0}%`,
               }}
             />
           </div>

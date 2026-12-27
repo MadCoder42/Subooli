@@ -47,7 +47,6 @@ import {
   computeVideoFingerprint,
   deleteCachedSubtitle,
   getCachedSubtitleByFingerprint,
-  getLastActiveCachedSubtitle,
   updateCachedSubtitleCues,
   upsertCachedSubtitle,
   type CachedSubtitleEntry,
@@ -56,11 +55,7 @@ import {
   getFontsStorageUsage,
   loadAllCustomFonts,
 } from './services/fontStore';
-import {
-  DEFAULT_STYLE,
-  DEMO_CUES_EN,
-  DEMO_CUES_FA,
-} from './engine/presets';
+import { DEFAULT_STYLE } from './engine/presets';
 
 type InspectorTab = 'generate' | 'subtitles' | 'style' | 'fonts';
 
@@ -147,30 +142,15 @@ export function App() {
   const { lang } = useI18n();
   const isFa = lang === 'fa';
 
-  // Read last active cached subtitle synchronously once on first render (zero demo flash)
-  const initialCacheRef = useRef<CachedSubtitleEntry | null | undefined>(
-    undefined
-  );
-  if (initialCacheRef.current === undefined) {
-    const last = getLastActiveCachedSubtitle();
-    const hasUsableData = Boolean(
-      last && (last.cues.length > 0 || getIncompleteCheckpoint(last.checkpoint))
-    );
-    initialCacheRef.current = hasUsableData ? last : null;
-  }
-  const initialCache = initialCacheRef.current;
-
   // Theme
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
 
-  // Video & Playback State
+  // Video & Playback State (empty until user loads a video)
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoFingerprint, setVideoFingerprint] = useState<string | null>(null);
-  const [videoDuration, setVideoDuration] = useState<number>(() =>
-    initialCache && initialCache.duration > 0 ? initialCache.duration : 8
-  );
-  const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  const [videoDuration, setVideoDuration] = useState<number>(0);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [seekTrigger, setSeekTrigger] = useState<{
     time: number;
     seq: number;
@@ -182,31 +162,17 @@ export function App() {
   const [editorTime, setEditorTime] = useState<number>(0);
 
   // Canvas & Studio Settings
-  const [aspectRatio, setAspectRatio] = useState<AspectRatioMode>(() =>
-    initialCache ? initialCache.aspectRatio : '9:16'
-  );
-  const [fitMode, setFitMode] = useState<VideoFitMode>(() =>
-    initialCache ? initialCache.fitMode : 'cover'
-  );
+  const [aspectRatio, setAspectRatio] = useState<AspectRatioMode>('9:16');
+  const [fitMode, setFitMode] = useState<VideoFitMode>('cover');
   const [showSafeZone, setShowSafeZone] = useState<boolean>(false);
 
-  // Subtitles, Cache & Resumable Checkpoint State
+  // Subtitles, Cache & Resumable Checkpoint State (empty until a video is loaded)
   const [activeCacheEntry, setActiveCacheEntry] =
-    useState<CachedSubtitleEntry | null>(() => initialCache);
+    useState<CachedSubtitleEntry | null>(null);
   const [activeCheckpoint, setActiveCheckpoint] =
-    useState<TranscriptionCheckpoint | null>(() =>
-      getIncompleteCheckpoint(initialCache?.checkpoint)
-    );
-  const [hasCustomCues, setHasCustomCues] = useState<boolean>(() =>
-    Boolean(initialCache && initialCache.cues.length > 0)
-  );
-  const [cues, setCues] = useState<SubtitleCue[]>(() =>
-    initialCache && initialCache.cues.length > 0
-      ? initialCache.cues
-      : lang === 'fa'
-        ? DEMO_CUES_FA
-        : DEMO_CUES_EN
-  );
+    useState<TranscriptionCheckpoint | null>(null);
+  const [hasCustomCues, setHasCustomCues] = useState<boolean>(false);
+  const [cues, setCues] = useState<SubtitleCue[]>([]);
   const [style, setStyle] = useState<SubtitleStyle>(loadInitialStyle);
 
   // API Keys & Gemini State
@@ -422,29 +388,6 @@ export function App() {
     }
   }, []);
 
-  // Show mount toast when restored from last active subtitle cache
-  useEffect(() => {
-    if (initialCache) {
-      const cp = getIncompleteCheckpoint(initialCache.checkpoint);
-      if (cp) {
-        notify(
-          langRef.current === 'fa'
-            ? `${cp.completedChunks} از ${cp.totalChunks} قطعه برای «${initialCache.fileName}» بازیابی شد`
-            : `Restored ${cp.completedChunks} of ${cp.totalChunks} chunks for "${initialCache.fileName}"`,
-          'info'
-        );
-      } else {
-        notify(
-          langRef.current === 'fa'
-            ? `آخرین زیرنویس‌های «${initialCache.fileName}» بازیابی شد`
-            : `Restored last subtitles for "${initialCache.fileName}"`,
-          'info'
-        );
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   // Flush pending cache writes before unload/unmount
   useEffect(() => {
     const onBeforeUnload = () => flushPendingCacheSave();
@@ -473,13 +416,6 @@ export function App() {
       // ignore
     }
   }, [style]);
-
-  // Keep demo cues synced with UI language until user uploads or edits cues
-  useEffect(() => {
-    if (!videoFile && !hasCustomCues) {
-      setCues(lang === 'fa' ? DEMO_CUES_FA : DEMO_CUES_EN);
-    }
-  }, [lang, videoFile, hasCustomCues]);
 
   // Sync editorTime immediately when user switches to Subtitles tab
   useEffect(() => {
@@ -650,12 +586,15 @@ export function App() {
       }
 
       if (e.code === 'Space') {
+        if (!videoFileRef.current) return;
         e.preventDefault();
         setIsPlaying((p) => !p);
       } else if (e.key === 'ArrowRight') {
+        if (!videoFileRef.current) return;
         e.preventDefault();
         handleSeekTo(Math.min(videoDuration, liveTimeRef.current + 2));
       } else if (e.key === 'ArrowLeft') {
+        if (!videoFileRef.current) return;
         e.preventDefault();
         handleSeekTo(Math.max(0, liveTimeRef.current - 2));
       }
@@ -721,16 +660,12 @@ export function App() {
           return;
         }
 
-        // Cache miss: clear stale cached entry & checkpoint from any different video
-        const hadDifferentCache = Boolean(
-          activeCacheEntryRef.current || activeCheckpointRef.current
-        );
+        // Cache miss: clear any previous subtitles & checkpoint so new video starts clean
         setActiveCacheEntry(null);
         setActiveCheckpoint(null);
-        if (hadDifferentCache) {
-          setHasCustomCues(false);
-          setCues(langRef.current === 'fa' ? DEMO_CUES_FA : DEMO_CUES_EN);
-        }
+        setHasCustomCues(false);
+        cuesRef.current = [];
+        setCues([]);
         notify(
           langRef.current === 'fa'
             ? `ویدیو «${file.name}» آماده شد`
@@ -883,15 +818,10 @@ export function App() {
     setActiveCheckpoint(null);
     setGenError(null);
     setHasCustomCues(false);
-    if (videoFileRef.current) {
-      cuesRef.current = [];
-      setCues([]);
-    } else {
-      const fallbackDemo =
-        langRef.current === 'fa' ? DEMO_CUES_FA : DEMO_CUES_EN;
-      cuesRef.current = fallbackDemo;
-      setCues(fallbackDemo);
-      setVideoDuration(8);
+    cuesRef.current = [];
+    setCues([]);
+    if (!videoFileRef.current) {
+      setVideoDuration(0);
     }
     notify(
       langRef.current === 'fa'

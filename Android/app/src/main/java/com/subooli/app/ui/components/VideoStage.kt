@@ -176,7 +176,7 @@ fun VideoStage(
         }
     }
 
-    var isPlaying by remember { mutableStateOf(videoUri == null) }
+    var isPlaying by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var speedIndex by remember { mutableIntStateOf(1) } // 1.0x
     val playbackSpeed = SPEED_OPTIONS[speedIndex]
@@ -223,7 +223,7 @@ fun VideoStage(
         } else {
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
-            isPlaying = true
+            isPlaying = false
             currentTimeSec = 0.0
         }
     }
@@ -265,39 +265,27 @@ fun VideoStage(
 
     // External seek requests (from SubtitleEditorTab word tap, etc.)
     LaunchedEffect(seekEvent) {
-        if (seekEvent != null) {
-            val effDur = if (videoDurationSec > 0.0) videoDurationSec else 8.0
+        if (seekEvent != null && videoUri != null) {
+            val effDur = if (videoDurationSec > 0.0) videoDurationSec else 0.0
             val clamped = seekEvent.timeSec.coerceIn(0.0, effDur)
-            if (videoUri != null) {
-                exoPlayer.seekTo((clamped * 1000.0).toLong())
-            }
+            exoPlayer.seekTo((clamped * 1000.0).toLong())
             currentTimeSec = clamped
         }
     }
 
-    // 60fps frame clock synced to ExoPlayer or 8s demo loop, with throttled 250ms / cue-change ViewModel notification
+    // 60fps frame clock synced to ExoPlayer (idle when no video is loaded)
     LaunchedEffect(videoUri, isPlaying, playbackSpeed, videoDurationSec) {
-        var lastFrameMs = -1L
+        if (videoUri == null) {
+            currentTimeSec = 0.0
+            return@LaunchedEffect
+        }
         var lastNotifyMs = 0L
         var lastCueId: String? = null
-        val effDur = if (videoDurationSec > 0.0) videoDurationSec else 8.0
 
         while (true) {
             withFrameMillis { frameMs ->
-                val t = if (videoUri != null) {
-                    if (isScrubbing) scrubPositionSec.toDouble()
-                    else exoPlayer.currentPosition / 1000.0
-                } else {
-                    if (isScrubbing) {
-                        scrubPositionSec.toDouble()
-                    } else if (isPlaying) {
-                        val dt = if (lastFrameMs < 0L) 0.0 else min(0.1, (frameMs - lastFrameMs) / 1000.0)
-                        ((currentTimeSec + dt * playbackSpeed) % effDur)
-                    } else {
-                        currentTimeSec
-                    }
-                }
-                lastFrameMs = frameMs
+                val t = if (isScrubbing) scrubPositionSec.toDouble()
+                else exoPlayer.currentPosition / 1000.0
                 currentTimeSec = t
 
                 val activeCueId = latestCues.firstOrNull { t >= it.start && t <= it.end }?.id
@@ -310,7 +298,7 @@ fun VideoStage(
         }
     }
 
-    val effectiveDuration = if (videoDurationSec > 0.0) videoDurationSec else 8.0
+    val effectiveDuration = if (videoUri != null && videoDurationSec > 0.0) videoDurationSec else 0.0
     val targetRatio = if (aspectRatio == AspectRatioMode.PORTRAIT_9_16) 9f / 16f else 16f / 9f
     val touchPadPx = with(density) { 12.dp.toPx() }
     val dragThresholdPx = with(density) { 6.dp.toPx() }
@@ -559,7 +547,7 @@ fun VideoStage(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
-                        // Subtle dark studio gradient for Demo Preview Mode
+                        // Clean empty studio stage with subtle upload prompt (no subtitles until video is loaded)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -572,92 +560,122 @@ fun VideoStage(
                                         )
                                     )
                                 ),
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (!isFullscreen) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                                        .clickable { launchVideoPicker() }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Upload,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = if (isFa) "انتخاب ویدیو" else "Select Video",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    // Layer 2: Transparent Hardware-Accelerated Subtitle Overlay Canvas
-                    // Strict Subtitle-Only Dragging with 12dp touch pad & 6dp movement threshold
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    if (latestIsFullscreen) return@awaitEachGesture
+                    // Layer 2: Transparent Hardware-Accelerated Subtitle Overlay Canvas (only when video is loaded)
+                    if (videoUri != null) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        if (latestIsFullscreen) return@awaitEachGesture
 
-                                    val bounds = lastBoundsRef[0] ?: return@awaitEachGesture
-                                    val hit = down.position.x >= bounds.left - touchPadPx &&
-                                        down.position.x <= bounds.right + touchPadPx &&
-                                        down.position.y >= bounds.top - touchPadPx &&
-                                        down.position.y <= bounds.bottom + touchPadPx
-                                    if (!hit) return@awaitEachGesture
+                                        val bounds = lastBoundsRef[0] ?: return@awaitEachGesture
+                                        val hit = down.position.x >= bounds.left - touchPadPx &&
+                                            down.position.x <= bounds.right + touchPadPx &&
+                                            down.position.y >= bounds.top - touchPadPx &&
+                                            down.position.y <= bounds.bottom + touchPadPx
+                                        if (!hit) return@awaitEachGesture
 
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    val h = size.height.toFloat().coerceAtLeast(1f)
-                                    val startNx = down.position.x / w
-                                    val startNy = down.position.y / h
-                                    val dx = startNx - latestStyle.posX
-                                    val dy = startNy - latestStyle.posY
-                                    var activeDrag = false
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val h = size.height.toFloat().coerceAtLeast(1f)
+                                        val startNx = down.position.x / w
+                                        val startNy = down.position.y / h
+                                        val dx = startNx - latestStyle.posX
+                                        val dy = startNy - latestStyle.posY
+                                        var activeDrag = false
 
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                            ?: event.changes.firstOrNull()
-                                            ?: break
-                                        if (!change.pressed) break
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            if (!change.pressed) break
 
-                                        if (!activeDrag) {
-                                            val dist = hypot(
-                                                change.position.x - down.position.x,
-                                                change.position.y - down.position.y,
-                                            )
-                                            if (dist >= dragThresholdPx) {
-                                                activeDrag = true
-                                                isDraggingSub = true
+                                            if (!activeDrag) {
+                                                val dist = hypot(
+                                                    change.position.x - down.position.x,
+                                                    change.position.y - down.position.y,
+                                                )
+                                                if (dist >= dragThresholdPx) {
+                                                    activeDrag = true
+                                                    isDraggingSub = true
+                                                }
+                                            }
+
+                                            if (activeDrag) {
+                                                change.consume()
+                                                var nextX = (change.position.x / w - dx).coerceIn(0.1f, 0.9f)
+                                                var nextY = (change.position.y / h - dy).coerceIn(0.08f, 0.92f)
+                                                val sx = abs(nextX - 0.5f) < 0.024f
+                                                val sy = abs(nextY - 0.5f) < 0.024f
+                                                if (sx) nextX = 0.5f
+                                                if (sy) nextY = 0.5f
+                                                snapCenterX = sx
+                                                snapCenterY = sy
+                                                latestOnPositionChange(nextX, nextY)
                                             }
                                         }
 
                                         if (activeDrag) {
-                                            change.consume()
-                                            var nextX = (change.position.x / w - dx).coerceIn(0.1f, 0.9f)
-                                            var nextY = (change.position.y / h - dy).coerceIn(0.08f, 0.92f)
-                                            val sx = abs(nextX - 0.5f) < 0.024f
-                                            val sy = abs(nextY - 0.5f) < 0.024f
-                                            if (sx) nextX = 0.5f
-                                            if (sy) nextY = 0.5f
-                                            snapCenterX = sx
-                                            snapCenterY = sy
-                                            latestOnPositionChange(nextX, nextY)
+                                            isDraggingSub = false
+                                            snapCenterX = false
+                                            snapCenterY = false
                                         }
                                     }
-
-                                    if (activeDrag) {
-                                        isDraggingSub = false
-                                        snapCenterX = false
-                                        snapCenterY = false
-                                    }
-                                }
-                            },
-                    ) {
-                        val cw = size.width.roundToInt().coerceAtLeast(2)
-                        val ch = size.height.roundToInt().coerceAtLeast(2)
-                        drawIntoCanvas { composeCanvas ->
-                            val rect = SubtitleCanvasRenderer.renderSubtitleOverlay(
-                                canvas = composeCanvas.nativeCanvas,
-                                cues = cues,
-                                currentTimeSec = currentTimeSec,
-                                style = style,
-                                width = cw,
-                                height = ch,
-                                typefaceResolver = resolveTypeface,
-                                showSafeZone = if (isFullscreen) false else showSafeZone,
-                                aspectRatio = aspectRatio,
-                                snapCenterX = if (isFullscreen) false else snapCenterX,
-                                snapCenterY = if (isFullscreen) false else snapCenterY,
-                            )
-                            lastBoundsRef[0] = rect
+                                },
+                        ) {
+                            val cw = size.width.roundToInt().coerceAtLeast(2)
+                            val ch = size.height.roundToInt().coerceAtLeast(2)
+                            drawIntoCanvas { composeCanvas ->
+                                val rect = SubtitleCanvasRenderer.renderSubtitleOverlay(
+                                    canvas = composeCanvas.nativeCanvas,
+                                    cues = cues,
+                                    currentTimeSec = currentTimeSec,
+                                    style = style,
+                                    width = cw,
+                                    height = ch,
+                                    typefaceResolver = resolveTypeface,
+                                    showSafeZone = if (isFullscreen) false else showSafeZone,
+                                    aspectRatio = aspectRatio,
+                                    snapCenterX = if (isFullscreen) false else snapCenterX,
+                                    snapCenterY = if (isFullscreen) false else snapCenterY,
+                                )
+                                lastBoundsRef[0] = rect
+                            }
                         }
+                    } else {
+                        lastBoundsRef[0] = null
                     }
 
                     // Drag position coordinate pill
@@ -694,6 +712,7 @@ fun VideoStage(
                 ) {
                     PlaybackControlBar(
                         isFa = isFa,
+                        hasVideo = videoUri != null,
                         isFullscreen = true,
                         isPlaying = isPlaying,
                         isMuted = isMuted,
@@ -736,6 +755,7 @@ fun VideoStage(
             HorizontalDivider(color = colors.borderSubtle)
             PlaybackControlBar(
                 isFa = isFa,
+                hasVideo = videoUri != null,
                 isFullscreen = false,
                 isPlaying = isPlaying,
                 isMuted = isMuted,
@@ -765,6 +785,7 @@ fun VideoStage(
 @Composable
 private fun PlaybackControlBar(
     isFa: Boolean,
+    hasVideo: Boolean,
     isFullscreen: Boolean,
     isPlaying: Boolean,
     isMuted: Boolean,
@@ -779,7 +800,7 @@ private fun PlaybackControlBar(
     onToggleFullscreen: () -> Unit,
 ) {
     val colors = LocalSubooliColors.current
-    val effDur = max(0.1, durationSec)
+    val sliderMax = max(0.1, durationSec).toFloat()
 
     val containerModifier = if (isFullscreen) {
         Modifier
@@ -811,9 +832,10 @@ private fun PlaybackControlBar(
         Box(
             modifier = Modifier
                 .size(32.dp)
+                .alpha(if (hasVideo) 1f else 0.4f)
                 .clip(RoundedCornerShape(8.dp))
                 .background(colors.accent)
-                .clickable(onClick = onTogglePlay),
+                .clickable(enabled = hasVideo, onClick = onTogglePlay),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -827,7 +849,7 @@ private fun PlaybackControlBar(
         // Timecode
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Text(
-                text = "${formatStageTime(currentTimeSec)} / ${formatStageTime(effDur)}",
+                text = "${formatStageTime(if (hasVideo) currentTimeSec else 0.0)} / ${formatStageTime(if (hasVideo) durationSec else 0.0)}",
                 color = primaryText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
@@ -838,10 +860,11 @@ private fun PlaybackControlBar(
         // Scrubber Slider
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Slider(
-                value = currentTimeSec.toFloat().coerceIn(0f, effDur.toFloat()),
+                value = if (hasVideo) currentTimeSec.toFloat().coerceIn(0f, sliderMax) else 0f,
                 onValueChange = onScrubChange,
                 onValueChangeFinished = onScrubFinished,
-                valueRange = 0f..effDur.toFloat(),
+                enabled = hasVideo,
+                valueRange = 0f..sliderMax,
                 colors = SliderDefaults.colors(
                     thumbColor = Color.White,
                     activeTrackColor = colors.accent,

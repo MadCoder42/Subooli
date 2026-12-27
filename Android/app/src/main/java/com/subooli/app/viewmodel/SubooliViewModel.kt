@@ -84,14 +84,14 @@ data class SubooliUiState(
     val videoFileName: String? = null,
     val videoFileSize: Long = 0L,
     val videoFingerprint: String? = null,
-    val videoDurationSec: Double = 8.0,
+    val videoDurationSec: Double = 0.0,
     val aspectRatio: AspectRatioMode = AspectRatioMode.PORTRAIT_9_16,
     val fitMode: VideoFitMode = VideoFitMode.COVER,
     val showSafeZone: Boolean = false,
     val isFullscreen: Boolean = false,
     val isPanelMinimized: Boolean = false,
     val activeTab: StudioTab = StudioTab.GENERATE,
-    val cues: List<SubtitleCue> = SubtitlePresets.DEMO_CUES_FA,
+    val cues: List<SubtitleCue> = emptyList(),
     val hasCustomCues: Boolean = false,
     val style: SubtitleStyle = SubtitlePresets.DEFAULT_STYLE,
     val canUndo: Boolean = false,
@@ -181,18 +181,8 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
         val fonts = fontStore.listCustomFonts()
         val fontsBytes = fontStore.getTotalCacheBytes()
 
-        val lastCached = cacheRepo.getLastActive()
-        val incompleteCp = lastCached?.checkpoint?.takeIf {
-            it.completedChunks > 0 && it.completedChunks < it.totalChunks
-        }
-        val hasUsableCache = lastCached != null && (lastCached.cues.isNotEmpty() || incompleteCp != null)
-
-        val initialCues = when {
-            hasUsableCache && lastCached!!.cues.isNotEmpty() -> lastCached.cues
-            savedLang == AppLanguage.FA -> SubtitlePresets.DEMO_CUES_FA
-            else -> SubtitlePresets.DEMO_CUES_EN
-        }
-
+        // Start cleanly with no subtitles displayed until a video is loaded
+        // (fingerprint-based cache auto-attaches immediately on video selection)
         _uiState.value = SubooliUiState(
             language = savedLang,
             theme = savedTheme,
@@ -205,26 +195,14 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
             ),
             customFonts = fonts,
             fontsCacheBytes = fontsBytes,
-            cues = initialCues,
-            hasCustomCues = hasUsableCache && lastCached!!.cues.isNotEmpty(),
-            activeCacheEntry = if (hasUsableCache) lastCached else null,
-            activeCheckpoint = incompleteCp,
-            aspectRatio = if (hasUsableCache) lastCached!!.aspectRatio else AspectRatioMode.PORTRAIT_9_16,
-            fitMode = if (hasUsableCache) lastCached!!.fitMode else VideoFitMode.COVER,
-            videoDurationSec = if (hasUsableCache && lastCached!!.duration > 0.0) lastCached.duration else 8.0,
+            cues = emptyList(),
+            hasCustomCues = false,
+            activeCacheEntry = null,
+            activeCheckpoint = null,
+            aspectRatio = AspectRatioMode.PORTRAIT_9_16,
+            fitMode = VideoFitMode.COVER,
+            videoDurationSec = 0.0,
         )
-
-        if (hasUsableCache && lastCached != null) {
-            val isFa = savedLang == AppLanguage.FA
-            val msg = if (incompleteCp != null) {
-                if (isFa) "${incompleteCp.completedChunks} از ${incompleteCp.totalChunks} قطعه برای «${lastCached.fileName}» بازیابی شد"
-                else "Restored ${incompleteCp.completedChunks} of ${incompleteCp.totalChunks} chunks for \"${lastCached.fileName}\""
-            } else {
-                if (isFa) "آخرین زیرنویس‌های «${lastCached.fileName}» بازیابی شد"
-                else "Restored last subtitles for \"${lastCached.fileName}\""
-            }
-            showToast(msg, ToastTone.INFO)
-        }
     }
 
     fun resolveTypeface(family: String, weight: Int): Typeface {
@@ -247,12 +225,7 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
         val next = if (_uiState.value.language == AppLanguage.FA) AppLanguage.EN else AppLanguage.FA
         storage.saveLanguage(next)
         _uiState.update { state ->
-            val updatedCues = if (state.videoUri == null && !state.hasCustomCues) {
-                if (next == AppLanguage.FA) SubtitlePresets.DEMO_CUES_FA else SubtitlePresets.DEMO_CUES_EN
-            } else {
-                state.cues
-            }
-            state.copy(language = next, cues = updatedCues)
+            state.copy(language = next)
         }
     }
 
@@ -516,15 +489,13 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
         }
         val isFa = _uiState.value.language == AppLanguage.FA
         _uiState.update { state ->
-            val resetCues = if (state.videoUri != null) emptyList()
-            else if (isFa) SubtitlePresets.DEMO_CUES_FA else SubtitlePresets.DEMO_CUES_EN
             state.copy(
                 activeCacheEntry = null,
                 activeCheckpoint = null,
                 genError = null,
                 hasCustomCues = false,
-                cues = resetCues,
-                videoDurationSec = if (state.videoUri == null) 8.0 else state.videoDurationSec,
+                cues = emptyList(),
+                videoDurationSec = if (state.videoUri == null) 0.0 else state.videoDurationSec,
             )
         }
         showToast(if (isFa) "کش زیرنویس پاک شد" else "Subtitle cache cleared", ToastTone.INFO)
@@ -611,7 +582,6 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
                 }
                 showToast(msg, ToastTone.SUCCESS)
             } else {
-                val hadDifferentCache = _uiState.value.activeCacheEntry != null || _uiState.value.activeCheckpoint != null
                 _uiState.update { state ->
                     state.copy(
                         videoFingerprint = fingerprint,
@@ -622,12 +592,8 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
                         isInspectingVideo = false,
                         activeCacheEntry = null,
                         activeCheckpoint = null,
-                        hasCustomCues = if (hadDifferentCache) false else state.hasCustomCues,
-                        cues = if (hadDifferentCache) {
-                            if (isFa) SubtitlePresets.DEMO_CUES_FA else SubtitlePresets.DEMO_CUES_EN
-                        } else {
-                            state.cues
-                        },
+                        hasCustomCues = false,
+                        cues = emptyList(),
                     )
                 }
                 showToast(
@@ -827,7 +793,7 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
                     },
                 )
 
-                if (extractedDuration > 0.0 && _uiState.value.videoDurationSec <= 8.0) {
+                if (extractedDuration > 0.0 && _uiState.value.videoDurationSec <= 0.0) {
                     _uiState.update { it.copy(videoDurationSec = extractedDuration) }
                 }
 
