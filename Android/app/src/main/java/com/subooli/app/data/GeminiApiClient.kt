@@ -97,7 +97,7 @@ class TranscriptionPartialError(
 object GeminiApiClient {
 
     const val DEFAULT_GEMINI_MODEL = "gemini-4-helium"
-    const val DEFAULT_CHUNK_DURATION_SEC = 60
+    const val DEFAULT_CHUNK_DURATION_SEC = 180
 
     private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
     private const val MIN_WORD_DURATION = 0.08

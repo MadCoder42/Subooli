@@ -19,7 +19,7 @@ import {
 import { extractAudioChunks } from './audioExtractor';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-helium';
-export const DEFAULT_CHUNK_DURATION_SEC = 60;
+export const DEFAULT_CHUNK_DURATION_SEC = 180;
 
 export class TranscriptionPartialError extends Error {
   public readonly checkpoint: TranscriptionCheckpoint;

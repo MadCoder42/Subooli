@@ -12,6 +12,7 @@ class GeminiParserAndCueTest {
     @Test
     fun defaultModelAndRanking_placesGemini4HeliumFirst() {
         assertEquals("gemini-4-helium", GeminiApiClient.DEFAULT_GEMINI_MODEL)
+        assertEquals(180, GeminiApiClient.DEFAULT_CHUNK_DURATION_SEC)
         assertTrue(
             GeminiApiClient.getModelSortRank("gemini-4-helium") <
                 GeminiApiClient.getModelSortRank("gemini-flash-latest"),

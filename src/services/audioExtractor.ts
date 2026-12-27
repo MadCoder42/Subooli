@@ -107,7 +107,7 @@ function getOfflineAudioContextConstructor(): typeof OfflineAudioContext {
  */
 export async function extractAudioChunks(
   file: File,
-  chunkDurationSec = 90,
+  chunkDurationSec = 180,
   onProgress?: (p: number) => void,
 ): Promise<{ chunks: AudioChunk[]; totalDurationSec: number }> {
   onProgress?.(0.05);

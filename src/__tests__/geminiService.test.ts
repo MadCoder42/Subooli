@@ -122,21 +122,21 @@ describe('geminiService', () => {
     });
 
     it('preserves chunk 1 via onChunkComplete + TranscriptionPartialError when chunk 2 fails, then resumes ONLY chunk 2', async () => {
-      expect(DEFAULT_CHUNK_DURATION_SEC).toBe(60);
+      expect(DEFAULT_CHUNK_DURATION_SEC).toBe(180);
 
       vi.spyOn(audioExtractor, 'extractAudioChunks').mockResolvedValue({
-        totalDurationSec: 110,
+        totalDurationSec: 230,
         chunks: [
           {
             index: 0,
             startOffsetSec: 0,
-            durationSec: 60,
+            durationSec: 180,
             wavBase64: 'Q0hVTksx',
             mimeType: 'audio/wav',
           },
           {
             index: 1,
-            startOffsetSec: 60,
+            startOffsetSec: 180,
             durationSec: 50,
             wavBase64: 'Q0hVTksy',
             mimeType: 'audio/wav',
@@ -277,7 +277,7 @@ describe('geminiService', () => {
         'Second',
         'part!',
       ]);
-      expect(resumed.words[2].start).toBeCloseTo(60.2, 2);
+      expect(resumed.words[2].start).toBeCloseTo(180.2, 2);
       expect(resumed.cues).toHaveLength(2);
     });
   });
