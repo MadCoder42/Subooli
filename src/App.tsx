@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   AlertCircle,
   Info,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useI18n } from './i18n/LanguageContext';
 import { Header } from './components/Header';
@@ -207,6 +209,14 @@ export function App() {
   const [activeTab, setActiveTab] = useState<InspectorTab>('generate');
   const activeTabRef = useRef<InspectorTab>(activeTab);
   activeTabRef.current = activeTab;
+
+  // Mobile collapsible settings drawer state (< lg only; desktop lg: always expanded)
+  const [isMobilePanelMinimized, setIsMobilePanelMinimized] =
+    useState<boolean>(false);
+  const mobileHandleDragRef = useRef<{
+    startY: number;
+    didSwipe: boolean;
+  } | null>(null);
 
   const [showApiModal, setShowApiModal] = useState<boolean>(false);
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
@@ -820,6 +830,74 @@ export function App() {
       activeCacheEntry.fingerprint === videoFingerprint
   );
 
+  const handleTabClick = useCallback(
+    (tabId: InspectorTab) => {
+      const isMobileViewport =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(max-width: 1023px)').matches;
+
+      if (isMobileViewport) {
+        if (isMobilePanelMinimized) {
+          setActiveTab(tabId);
+          setIsMobilePanelMinimized(false);
+        } else if (activeTab === tabId) {
+          setIsMobilePanelMinimized(true);
+        } else {
+          setActiveTab(tabId);
+        }
+      } else {
+        setActiveTab(tabId);
+      }
+    },
+    [activeTab, isMobilePanelMinimized]
+  );
+
+  const handleMobileSheetPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    mobileHandleDragRef.current = { startY: e.clientY, didSwipe: false };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture is unavailable (e.g., synthetic pointer events)
+    }
+  };
+
+  const handleMobileSheetPointerMove = (
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    const drag = mobileHandleDragRef.current;
+    if (!drag || drag.didSwipe) return;
+    const dy = e.clientY - drag.startY;
+    if (dy > 28) {
+      drag.didSwipe = true;
+      setIsMobilePanelMinimized(true);
+    } else if (dy < -28) {
+      drag.didSwipe = true;
+      setIsMobilePanelMinimized(false);
+    }
+  };
+
+  const handleMobileSheetPointerUp = (
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    const drag = mobileHandleDragRef.current;
+    mobileHandleDragRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    if (drag && !drag.didSwipe) {
+      const dy = Math.abs(e.clientY - drag.startY);
+      if (dy <= 12) {
+        setIsMobilePanelMinimized((v) => !v);
+      }
+    }
+  };
+
   const tabs: Array<{
     id: InspectorTab;
     labelFa: string;
@@ -833,7 +911,7 @@ export function App() {
   ];
 
   return (
-    <div className="min-h-dvh lg:h-dvh flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-x-hidden lg:overflow-hidden">
+    <div className="h-dvh flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
       {/* Compact Studio Header */}
       <Header
         aspectRatio={aspectRatio}
@@ -848,7 +926,7 @@ export function App() {
       />
 
       {/* Responsive Studio Workspace: Stacked on Mobile (9:16), Side-by-Side on Desktop (16:9) */}
-      <main className="flex-1 min-h-0 flex flex-col lg:flex-row lg:h-[calc(100dvh-56px)]">
+      <main className="flex-1 min-h-0 flex flex-col lg:flex-row h-[calc(100dvh-52px)] lg:h-[calc(100dvh-56px)]">
         {/* Live GPU Video + Transparent Subtitle Canvas Stage */}
         <VideoStage
           videoUrl={videoUrl}
@@ -860,6 +938,7 @@ export function App() {
           showSafeZone={showSafeZone}
           duration={videoDuration}
           isPlaying={isPlaying}
+          expandedOnMobile={isMobilePanelMinimized}
           liveTimeRef={liveTimeRef}
           seekTrigger={seekTrigger}
           onVideoUpload={handleVideoUpload}
@@ -871,42 +950,134 @@ export function App() {
           onPositionChange={handlePositionChange}
         />
 
-        {/* Side / Bottom Tabbed Inspector */}
-        <aside className="flex-1 min-h-0 lg:flex-none lg:w-[400px] xl:w-[420px] shrink-0 bg-[var(--bg-surface)] border-t lg:border-t-0 lg:border-s border-[var(--border-subtle)] flex flex-col">
-          {/* 4-Tab Bar */}
-          <nav
-            aria-label={isFa ? 'ابزارهای استودیو' : 'Studio Inspector Tabs'}
-            className="shrink-0 grid grid-cols-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+        {/* Side / Bottom Tabbed Inspector (collapsible on < lg, always open on lg:) */}
+        <aside
+          data-mobile-minimized={isMobilePanelMinimized ? 'true' : 'false'}
+          className={`${
+            isMobilePanelMinimized ? 'shrink-0' : 'flex-1 min-h-0'
+          } lg:flex-none lg:shrink-0 lg:w-[400px] xl:w-[420px] bg-[var(--bg-surface)] border-t lg:border-t-0 lg:border-s border-[var(--border-subtle)] flex flex-col`}
+        >
+          {/* Mobile-only Minimal Grab/Swipe Handle Strip */}
+          <div
+            role="button"
+            tabIndex={0}
+            data-mobile-sheet-handle="true"
+            aria-expanded={!isMobilePanelMinimized}
+            aria-label={
+              isMobilePanelMinimized
+                ? isFa
+                  ? 'باز کردن تنظیمات'
+                  : 'Expand settings'
+                : isFa
+                  ? 'کوچک کردن تنظیمات'
+                  : 'Minimize settings'
+            }
+            onPointerDown={handleMobileSheetPointerDown}
+            onPointerMove={handleMobileSheetPointerMove}
+            onPointerUp={handleMobileSheetPointerUp}
+            onPointerCancel={handleMobileSheetPointerUp}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setIsMobilePanelMinimized((v) => !v);
+              }
+            }}
+            className="lg:hidden shrink-0 h-5 flex items-center justify-center touch-none cursor-grab active:cursor-grabbing select-none hover:bg-[var(--bg-elevated)]/40 transition-[background-color] duration-150"
           >
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`relative h-11 flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer transition-[color,background-color] duration-150 ${
-                    isActive
-                      ? 'text-[var(--accent)] bg-[var(--accent-soft)]/35'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/50'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">
-                    {isFa ? tab.labelFa : tab.labelEn}
-                  </span>
-                  {isActive && (
-                    <span className="absolute bottom-0 inset-x-3 h-0.5 rounded-full bg-[var(--accent)]" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+            <span
+              className="w-9 h-1 rounded-full bg-[var(--border-strong)]"
+              aria-hidden="true"
+            />
+          </div>
 
-          {/* Tab Panel Content */}
-          <div className="flex-1 min-h-0 overflow-y-auto">
+          {/* 4-Tab Bar + Mobile Minimize/Expand Toggle */}
+          <div
+            className={`shrink-0 flex items-stretch bg-[var(--bg-surface)] ${
+              isMobilePanelMinimized
+                ? 'border-b-0 lg:border-b lg:border-[var(--border-subtle)]'
+                : 'border-b border-[var(--border-subtle)]'
+            }`}
+          >
+            <nav
+              aria-label={isFa ? 'ابزارهای استودیو' : 'Studio Inspector Tabs'}
+              className="flex-1 min-w-0 grid grid-cols-4"
+            >
+              {tabs.map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => handleTabClick(tab.id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`relative h-11 px-1 flex items-center justify-center gap-1 sm:gap-1.5 text-xs font-semibold cursor-pointer transition-[color,background-color] duration-150 ${
+                      isActive
+                        ? isMobilePanelMinimized
+                          ? 'text-[var(--text-primary)] lg:text-[var(--accent)] lg:bg-[var(--accent-soft)]/35'
+                          : 'text-[var(--accent)] bg-[var(--accent-soft)]/35'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/50'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {isFa ? tab.labelFa : tab.labelEn}
+                    </span>
+                    {isActive && (
+                      <span
+                        className={`absolute bottom-0 inset-x-2.5 h-0.5 rounded-full bg-[var(--accent)] ${
+                          isMobilePanelMinimized ? 'hidden lg:block' : 'block'
+                        }`}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Mobile-only Minimize / Expand Chevron Button */}
+            <button
+              type="button"
+              data-mobile-panel-toggle="true"
+              onClick={() => setIsMobilePanelMinimized((v) => !v)}
+              aria-expanded={!isMobilePanelMinimized}
+              aria-label={
+                isMobilePanelMinimized
+                  ? isFa
+                    ? 'باز کردن تنظیمات'
+                    : 'Expand settings'
+                  : isFa
+                    ? 'کوچک کردن تنظیمات'
+                    : 'Minimize settings'
+              }
+              title={
+                isMobilePanelMinimized
+                  ? isFa
+                    ? 'باز کردن تنظیمات'
+                    : 'Expand settings'
+                  : isFa
+                    ? 'کوچک کردن تنظیمات'
+                    : 'Minimize settings'
+              }
+              className="lg:hidden shrink-0 w-10 h-11 flex items-center justify-center border-s border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/60 cursor-pointer transition-[background-color,color,transform] duration-150"
+            >
+              {isMobilePanelMinimized ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          {/* Tab Panel Content (collapsed on mobile when minimized, always visible on desktop) */}
+          <div
+            data-inspector-body="true"
+            className={
+              isMobilePanelMinimized
+                ? 'hidden lg:block lg:flex-1 lg:min-h-0 lg:overflow-y-auto'
+                : 'flex-1 min-h-0 overflow-y-auto'
+            }
+          >
             {activeTab === 'generate' && (
               <GeneratePanel
                 hasVideo={Boolean(videoFile)}
@@ -997,12 +1168,12 @@ export function App() {
         onNotify={notify}
       />
 
-      {/* Toast Notification */}
+      {/* Toast Notification (positioned cleanly above docked mobile tab bar) */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-xl flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] animate-slide-up max-w-[90vw]"
+          className="fixed bottom-16 lg:bottom-4 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-xl flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] animate-slide-up max-w-[90vw]"
         >
           {toast.tone === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-[var(--success)] shrink-0" />

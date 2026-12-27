@@ -535,21 +535,22 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 );
               })()}
 
-            {/* Amber Fallback Diagnostic Note (transparent GPU -> CPU / MediaRecorder feedback) */}
+            {/* Amber Fallback Notice (concise copy; full technical detail in title tooltip) */}
             {displayedFallbackReason && (
               <div
                 data-export-fallback="true"
+                title={displayedFallbackReason}
                 className="p-3 rounded-xl bg-[var(--warning)]/10 border border-[var(--warning)]/30 flex items-start gap-2 text-xs text-[var(--warning)]"
               >
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <p className="leading-relaxed break-words">
+                <p className="leading-relaxed">
                   {displayedEngine === 'webcodecs-cpu'
                     ? isFa
-                      ? `کدگذار GPU H.264 در دسترس نبود، خروجی روی WebCodecs CPU انجام شد (نرخ فریم و صدای اصلی حفظ شد). جزئیات: ${displayedFallbackReason}`
-                      : `GPU H.264 unavailable, switched to WebCodecs CPU (original FPS & audio preserved). Detail: ${displayedFallbackReason}`
+                      ? 'شتاب‌دهنده GPU در دسترس نبود؛ خروجی با CPU (با حفظ صدا و فریم اصلی) انجام شد.'
+                      : 'GPU unavailable; exported on CPU (original FPS & audio preserved).'
                     : isFa
-                      ? `کدگذاری WebCodecs H.264 ناموفق بود (${displayedFallbackReason}) و به MediaRecorder منتقل شد. تنظیمات GPU یا Shields مرورگر را بررسی کنید.`
-                      : `WebCodecs H.264 failed (${displayedFallbackReason}); fell back to MediaRecorder. Check browser GPU/Shields settings.`}
+                      ? 'خروجی روی حالت جایگزین (MediaRecorder) انجام شد.'
+                      : 'Fell back to MediaRecorder (WebCodecs unavailable).'}
                 </p>
               </div>
             )}

@@ -33,6 +33,7 @@ interface VideoStageProps {
   showSafeZone: boolean;
   duration: number;
   isPlaying: boolean;
+  expandedOnMobile?: boolean;
   liveTimeRef: React.MutableRefObject<number>;
   seekTrigger: { time: number; seq: number } | null;
   onVideoUpload: (file: File) => void;
@@ -104,6 +105,7 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
   showSafeZone,
   duration,
   isPlaying,
+  expandedOnMobile = false,
   liveTimeRef,
   seekTrigger,
   onVideoUpload,
@@ -774,7 +776,12 @@ const VideoStageInner: React.FC<VideoStageProps> = ({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="relative flex flex-col bg-[var(--bg-canvas)] h-[44dvh] min-h-[290px] max-h-[430px] lg:h-full lg:max-h-none lg:flex-1 min-w-0 overflow-hidden select-none"
+      data-video-stage="true"
+      className={`relative flex flex-col bg-[var(--bg-canvas)] ${
+        expandedOnMobile
+          ? 'flex-1 min-h-0'
+          : 'h-[44dvh] min-h-[260px] max-h-[420px] shrink-0'
+      } lg:h-full lg:max-h-none lg:flex-1 lg:min-h-0 min-w-0 overflow-hidden select-none`}
     >
       {/* Hidden file picker */}
       <input
