@@ -97,7 +97,7 @@ class TranscriptionPartialError(
 object GeminiApiClient {
 
     const val DEFAULT_GEMINI_MODEL = "gemini-4-helium"
-    const val DEFAULT_CHUNK_DURATION_SEC = 180
+    const val DEFAULT_CHUNK_DURATION_SEC = 60
 
     private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
     private const val MIN_WORD_DURATION = 0.08
@@ -561,7 +561,11 @@ object GeminiApiClient {
         config: TranscriptionConfig,
         chunkDurationSec: Double,
     ): String {
-        val sourceHint = if (config.sourceLanguage.isNotBlank() && config.sourceLanguage != "auto") {
+        val sourceHint = if (
+            config.mode == TranscriptionMode.TRANSLATE &&
+            config.sourceLanguage.isNotBlank() &&
+            config.sourceLanguage != "auto"
+        ) {
             "The spoken language in the audio is ${getLanguageEnglishName(config.sourceLanguage)} (${config.sourceLanguage})."
         } else {
             "Detect the exact spoken language automatically."
@@ -731,7 +735,9 @@ object GeminiApiClient {
             throw IllegalArgumentException("Invalid Gemini model identifier: $model")
         }
 
-        val chunkDurationSec = resumeCheckpoint?.chunkDurationSec ?: DEFAULT_CHUNK_DURATION_SEC
+        val configuredChunkSec = config.chunkDurationSec
+            .takeIf { it > 0 } ?: DEFAULT_CHUNK_DURATION_SEC
+        val chunkDurationSec = resumeCheckpoint?.chunkDurationSec ?: configuredChunkSec
         val canResume = resumeCheckpoint != null &&
             resumeCheckpoint.completedChunks > 0 &&
             resumeCheckpoint.completedChunks < chunks.size &&
@@ -743,7 +749,6 @@ object GeminiApiClient {
         var detectedLanguage = when {
             canResume && resumeCheckpoint!!.detectedLanguage.isNotBlank() -> resumeCheckpoint.detectedLanguage
             config.mode == TranscriptionMode.TRANSLATE -> config.targetLanguage
-            config.sourceLanguage != "auto" -> config.sourceLanguage
             else -> "auto"
         }
 

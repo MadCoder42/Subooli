@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +35,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -394,19 +397,18 @@ fun GenerateTab(
                 }
             }
 
-            // Source Language
-            LanguageDropdownRow(
-                label = if (isFa) "زبان گفتار ویدیو" else "Spoken Language",
-                selectedCode = config.sourceLanguage,
-                includeAuto = true,
-                isFa = isFa,
-                expanded = srcLangOpen,
-                onExpandedChange = { srcLangOpen = it },
-                onSelect = { code -> onConfigChange(config.copy(sourceLanguage = code)) },
-            )
-
-            // Target Language & Tone when Translate
+            // Source Language, Target Language & Tone when Translate
             if (config.mode == TranscriptionMode.TRANSLATE) {
+                LanguageDropdownRow(
+                    label = if (isFa) "زبان گفتار ویدیو" else "Spoken Language",
+                    selectedCode = config.sourceLanguage,
+                    includeAuto = true,
+                    isFa = isFa,
+                    expanded = srcLangOpen,
+                    onExpandedChange = { srcLangOpen = it },
+                    onSelect = { code -> onConfigChange(config.copy(sourceLanguage = code)) },
+                )
+
                 LanguageDropdownRow(
                     label = if (isFa) "زبان مقصد ترجمه" else "Target Language",
                     selectedCode = config.targetLanguage,
@@ -453,6 +455,92 @@ fun GenerateTab(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            // Chunk Duration (1 min High -> 2 min Medium -> 3 min Low)
+            val chunkMinutes = ((if (config.chunkDurationSec > 0) config.chunkDurationSec else GeminiApiClient.DEFAULT_CHUNK_DURATION_SEC) / 60f)
+                .roundToInt()
+                .coerceIn(1, 3)
+            val (accuracyText, accuracyColor) = when (chunkMinutes) {
+                1 -> (if (isFa) "۱ دقیقه · دقت بالا" else "1 min · High accuracy") to colors.success
+                2 -> (if (isFa) "۲ دقیقه · دقت متوسط" else "2 min · Medium accuracy") to colors.warning
+                else -> (if (isFa) "۳ دقیقه · دقت کم" else "3 min · Low accuracy") to colors.danger
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (isFa) "مدت زمان هر قطعه (Chunk)" else "Chunk Duration",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Text(
+                        text = accuracyText,
+                        color = accuracyColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                Slider(
+                    value = chunkMinutes.toFloat(),
+                    onValueChange = { value ->
+                        val nextMin = value.roundToInt().coerceIn(1, 3)
+                        onConfigChange(config.copy(chunkDurationSec = nextMin * 60))
+                    },
+                    valueRange = 1f..3f,
+                    steps = 1,
+                    colors = SliderDefaults.colors(
+                        thumbColor = colors.accent,
+                        activeTrackColor = colors.accent,
+                        inactiveTrackColor = colors.bgHover,
+                    ),
+                    modifier = Modifier.height(28.dp),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    listOf(
+                        Triple(1, "۱ دقیقه (دقت بالا)", "1m (High)"),
+                        Triple(2, "۲ دقیقه (متوسط)", "2m (Medium)"),
+                        Triple(3, "۳ دقیقه (دقت کم)", "3m (Low)"),
+                    ).forEachIndexed { idx, (minVal, faLabel, enLabel) ->
+                        val selected = chunkMinutes == minVal
+                        Text(
+                            text = if (isFa) faLabel else enLabel,
+                            color = if (selected) colors.textPrimary else colors.textMuted,
+                            fontSize = 10.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            textAlign = when (idx) {
+                                0 -> TextAlign.Start
+                                1 -> TextAlign.Center
+                                else -> TextAlign.End
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    onConfigChange(config.copy(chunkDurationSec = minVal * 60))
+                                },
+                        )
                     }
                 }
             }

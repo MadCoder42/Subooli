@@ -121,6 +121,7 @@ export interface TranscriptionConfig {
   targetLanguage: string;
   tone: TranslationTone;
   maxWordsPerLine: number;
+  chunkDurationSec: number;
 }
 
 export interface TranscriptionProgress {

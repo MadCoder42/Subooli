@@ -62,7 +62,7 @@ object NativeAudioExtractor {
     suspend fun extractAudioChunks(
         context: Context,
         uri: Uri,
-        chunkDurationSec: Int = 180,
+        chunkDurationSec: Int = 60,
         onProgress: (Float) -> Unit = {},
     ): Pair<List<AudioChunkData>, Double> = withContext(Dispatchers.IO) {
         val safeChunkSec = chunkDurationSec.coerceIn(10, 300)

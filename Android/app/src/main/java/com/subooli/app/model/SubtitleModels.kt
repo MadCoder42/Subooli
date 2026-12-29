@@ -190,7 +190,8 @@ data class TranscriptionConfig(
     val sourceLanguage: String = "auto",
     val targetLanguage: String = "fa",
     val tone: TranslationTone = TranslationTone.COLLOQUIAL,
-    val maxWordsPerLine: Int = 4
+    val maxWordsPerLine: Int = 4,
+    val chunkDurationSec: Int = 60
 )
 
 @Serializable

@@ -19,7 +19,7 @@ import {
 import { extractAudioChunks } from './audioExtractor';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-helium';
-export const DEFAULT_CHUNK_DURATION_SEC = 180;
+export const DEFAULT_CHUNK_DURATION_SEC = 60;
 
 export class TranscriptionPartialError extends Error {
   public readonly checkpoint: TranscriptionCheckpoint;
@@ -325,7 +325,9 @@ function buildTranscriptionPrompt(
   chunkDurationSec: number,
 ): string {
   const sourceHint =
-    config.sourceLanguage && config.sourceLanguage !== 'auto'
+    config.mode === 'translate' &&
+    config.sourceLanguage &&
+    config.sourceLanguage !== 'auto'
       ? `The spoken language in the audio is ${getLanguageEnglishName(config.sourceLanguage)} (${config.sourceLanguage}).`
       : 'Detect the exact spoken language automatically.';
 
@@ -444,8 +446,15 @@ export async function transcribeVideoWithGemini(
     detail: 'Extracting audio track',
   });
 
+  const configuredChunkSec =
+    typeof config.chunkDurationSec === 'number' &&
+    Number.isFinite(config.chunkDurationSec) &&
+    config.chunkDurationSec > 0
+      ? config.chunkDurationSec
+      : DEFAULT_CHUNK_DURATION_SEC;
+
   const chunkDurationSec =
-    callbacks?.resumeCheckpoint?.chunkDurationSec || DEFAULT_CHUNK_DURATION_SEC;
+    callbacks?.resumeCheckpoint?.chunkDurationSec || configuredChunkSec;
 
   const { chunks } = await extractAudioChunks(file, chunkDurationSec, (extractP) => {
     emitProgress({
@@ -475,9 +484,7 @@ export async function transcribeVideoWithGemini(
       ? resume.detectedLanguage
       : config.mode === 'translate'
         ? config.targetLanguage
-        : config.sourceLanguage !== 'auto'
-          ? config.sourceLanguage
-          : 'auto';
+        : 'auto';
 
   const model = config.model?.trim() || DEFAULT_GEMINI_MODEL;
 

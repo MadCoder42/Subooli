@@ -192,6 +192,7 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
             genConfig = TranscriptionConfig(
                 model = GeminiApiClient.DEFAULT_GEMINI_MODEL,
                 maxWordsPerLine = savedStyle.maxWordsPerLine,
+                chunkDurationSec = GeminiApiClient.DEFAULT_CHUNK_DURATION_SEC,
             ),
             customFonts = fonts,
             fontsCacheBytes = fontsBytes,
@@ -804,7 +805,9 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update { it.copy(videoFingerprint = fp) }
                 }
 
-                val chunkSec = matchingCheckpoint?.chunkDurationSec ?: GeminiApiClient.DEFAULT_CHUNK_DURATION_SEC
+                val configuredChunkSec = _uiState.value.genConfig.chunkDurationSec
+                    .takeIf { it > 0 } ?: GeminiApiClient.DEFAULT_CHUNK_DURATION_SEC
+                val chunkSec = matchingCheckpoint?.chunkDurationSec ?: configuredChunkSec
                 val (chunks, extractedDuration) = NativeAudioExtractor.extractAudioChunks(
                     context = app,
                     uri = uri,

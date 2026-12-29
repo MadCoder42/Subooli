@@ -39,6 +39,7 @@ import {
   savePoolSettings,
 } from './services/apiKeyPool';
 import {
+  DEFAULT_CHUNK_DURATION_SEC,
   DEFAULT_GEMINI_MODEL,
   TranscriptionPartialError,
   buildCuesFromWords,
@@ -189,6 +190,7 @@ export function App() {
     targetLanguage: 'fa',
     tone: 'colloquial',
     maxWordsPerLine: style.maxWordsPerLine,
+    chunkDurationSec: DEFAULT_CHUNK_DURATION_SEC,
   });
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [genProgress, setGenProgress] = useState<TranscriptionProgress | null>(

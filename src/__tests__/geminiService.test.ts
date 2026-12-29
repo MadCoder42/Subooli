@@ -122,21 +122,21 @@ describe('geminiService', () => {
     });
 
     it('preserves chunk 1 via onChunkComplete + TranscriptionPartialError when chunk 2 fails, then resumes ONLY chunk 2', async () => {
-      expect(DEFAULT_CHUNK_DURATION_SEC).toBe(180);
+      expect(DEFAULT_CHUNK_DURATION_SEC).toBe(60);
 
-      vi.spyOn(audioExtractor, 'extractAudioChunks').mockResolvedValue({
+      const extractSpy = vi.spyOn(audioExtractor, 'extractAudioChunks').mockResolvedValue({
         totalDurationSec: 230,
         chunks: [
           {
             index: 0,
             startOffsetSec: 0,
-            durationSec: 180,
+            durationSec: 120,
             wavBase64: 'Q0hVTksx',
             mimeType: 'audio/wav',
           },
           {
             index: 1,
-            startOffsetSec: 180,
+            startOffsetSec: 120,
             durationSec: 50,
             wavBase64: 'Q0hVTksy',
             mimeType: 'audio/wav',
@@ -145,12 +145,17 @@ describe('geminiService', () => {
       });
 
       const fetchedDataPayloads: string[] = [];
+      const fetchedPrompts: string[] = [];
       let failChunk2 = true;
 
       const mockFetch = vi.fn(async (_url: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body ?? '{}')) as {
-          contents?: Array<{ parts?: Array<{ inlineData?: { data?: string } }> }>;
+          contents?: Array<{
+            parts?: Array<{ text?: string; inlineData?: { data?: string } }>;
+          }>;
         };
+        const promptText = body.contents?.[0]?.parts?.[0]?.text ?? '';
+        fetchedPrompts.push(promptText);
         const audioData = body.contents?.[0]?.parts?.[1]?.inlineData?.data ?? '';
         fetchedDataPayloads.push(audioData);
 
@@ -222,6 +227,7 @@ describe('geminiService', () => {
         targetLanguage: 'fa',
         tone: 'colloquial',
         maxWordsPerLine: 4,
+        chunkDurationSec: 120,
       };
       const keys: ApiKeyItem[] = [createApiKeyItem('AIzaTestKey1', 'Key 1')];
       const settings: ApiPoolSettings = {
@@ -247,7 +253,11 @@ describe('geminiService', () => {
         }
       }
 
+      expect(extractSpy).toHaveBeenCalledWith(file, 120, expect.any(Function));
+      expect(fetchedPrompts[0]).toContain('Detect the exact spoken language automatically.');
+      expect(fetchedPrompts[0]).not.toContain('The spoken language in the audio is English');
       expect(savedCheckpoints).toHaveLength(1);
+      expect(savedCheckpoints[0].chunkDurationSec).toBe(120);
       expect(savedCheckpoints[0].completedChunks).toBe(1);
       expect(savedCheckpoints[0].totalChunks).toBe(2);
       expect(partialErr).not.toBeNull();
@@ -277,7 +287,7 @@ describe('geminiService', () => {
         'Second',
         'part!',
       ]);
-      expect(resumed.words[2].start).toBeCloseTo(180.2, 2);
+      expect(resumed.words[2].start).toBeCloseTo(120.2, 2);
       expect(resumed.cues).toHaveLength(2);
     });
   });

@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Languages,
   FileText,
+  Clock,
   Square,
   RotateCcw,
   History,
@@ -22,6 +23,7 @@ import type {
   TranscriptionProgress,
 } from '../types/subtitle';
 import {
+  DEFAULT_CHUNK_DURATION_SEC,
   DEFAULT_GEMINI_MODEL,
   SUPPORTED_LANGUAGES,
   fetchAvailableModels,
@@ -286,27 +288,26 @@ export const GeneratePanel: React.FC<GeneratePanelProps> = ({
           </div>
         </div>
 
-        {/* Source Language */}
-        <div className="space-y-1.5">
-          <label className="block text-xs font-medium text-[var(--text-secondary)]">
-            {isFa ? 'زبان گفتار ویدیو' : 'Spoken Language'}
-          </label>
-          <select
-            value={config.sourceLanguage}
-            onChange={(e) => onConfigChange({ sourceLanguage: e.target.value })}
-            className="w-full h-9 px-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none text-xs text-[var(--text-primary)] cursor-pointer"
-          >
-            {SUPPORTED_LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                {isFa ? l.nameFa : l.nameEn}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Target Language + Tone (only when Translate is active) */}
+        {/* Source Language, Target Language + Tone (only when Translate is active) */}
         {config.mode === 'translate' && (
           <div className="space-y-3 pt-1">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                {isFa ? 'زبان گفتار ویدیو' : 'Spoken Language'}
+              </label>
+              <select
+                value={config.sourceLanguage}
+                onChange={(e) => onConfigChange({ sourceLanguage: e.target.value })}
+                className="w-full h-9 px-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none text-xs text-[var(--text-primary)] cursor-pointer"
+              >
+                {SUPPORTED_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {isFa ? l.nameFa : l.nameEn}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[var(--text-secondary)]">
                 {isFa ? 'زبان مقصد ترجمه' : 'Target Language'}
@@ -357,6 +358,112 @@ export const GeneratePanel: React.FC<GeneratePanelProps> = ({
             </div>
           </div>
         )}
+
+        {/* Chunk Duration Slider (1 min High -> 2 min Medium -> 3 min Low) */}
+        {(() => {
+          const chunkMinutes = Math.max(
+            1,
+            Math.min(
+              3,
+              Math.round(
+                (config.chunkDurationSec || DEFAULT_CHUNK_DURATION_SEC) / 60
+              )
+            )
+          );
+          const accuracyInfo =
+            chunkMinutes === 1
+              ? {
+                  label: isFa ? '۱ دقیقه · دقت بالا' : '1 min · High accuracy',
+                  toneClass: 'text-[var(--success)]',
+                }
+              : chunkMinutes === 2
+                ? {
+                    label: isFa
+                      ? '۲ دقیقه · دقت متوسط'
+                      : '2 min · Medium accuracy',
+                    toneClass: 'text-[var(--warning)]',
+                  }
+                : {
+                    label: isFa ? '۳ دقیقه · دقت کم' : '3 min · Low accuracy',
+                    toneClass: 'text-[var(--danger)]',
+                  };
+
+          const stops = [
+            {
+              min: 1,
+              label: isFa ? '۱ دقیقه (دقت بالا)' : '1m (High)',
+            },
+            {
+              min: 2,
+              label: isFa ? '۲ دقیقه (متوسط)' : '2m (Medium)',
+            },
+            {
+              min: 3,
+              label: isFa ? '۳ دقیقه (دقت کم)' : '3m (Low)',
+            },
+          ];
+
+          return (
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {isFa ? 'مدت زمان هر قطعه (Chunk)' : 'Chunk Duration'}
+                  </span>
+                </span>
+                <span
+                  className={`font-semibold tabular-nums ${accuracyInfo.toneClass}`}
+                >
+                  {accuracyInfo.label}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={3}
+                step={1}
+                value={chunkMinutes}
+                onChange={(e) =>
+                  onConfigChange({
+                    chunkDurationSec: parseInt(e.target.value, 10) * 60,
+                  })
+                }
+                aria-label={
+                  isFa ? 'مدت زمان هر قطعه (Chunk)' : 'Chunk Duration'
+                }
+                className="w-full"
+              />
+              <div className="grid grid-cols-3 text-[11px] gap-1">
+                {stops.map((stop, idx) => {
+                  const isActive = chunkMinutes === stop.min;
+                  const alignClass =
+                    idx === 0
+                      ? 'text-start'
+                      : idx === 1
+                        ? 'text-center'
+                        : 'text-end';
+                  return (
+                    <button
+                      key={stop.min}
+                      type="button"
+                      onClick={() =>
+                        onConfigChange({ chunkDurationSec: stop.min * 60 })
+                      }
+                      className={`${alignClass} cursor-pointer transition-[color] duration-150 ${
+                        isActive
+                          ? 'text-[var(--text-primary)] font-semibold'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {stop.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Action CTA, Resumable Checkpoint & Live Progress */}
