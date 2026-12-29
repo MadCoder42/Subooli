@@ -41,6 +41,7 @@ import {
 import {
   DEFAULT_GEMINI_MODEL,
   TranscriptionPartialError,
+  buildCuesFromWords,
   transcribeVideoWithGemini,
 } from './services/geminiService';
 import {
@@ -720,8 +721,24 @@ export function App() {
     [recordHistory, scheduleCacheSync]
   );
 
+  const regroupCuesForMaxWords = useCallback(
+    (maxWordsPerLine: number) => {
+      const currentCues = cuesRef.current;
+      if (currentCues.length === 0) return;
+      const allWords = currentCues.flatMap((c) => c.words);
+      if (allWords.length === 0) return;
+      const rebuilt = buildCuesFromWords(allWords, maxWordsPerLine);
+      cuesRef.current = rebuilt;
+      setHasCustomCues(true);
+      setCues(rebuilt);
+      scheduleCacheSync(rebuilt);
+    },
+    [scheduleCacheSync]
+  );
+
   const handleStyleChange = useCallback(
     (next: SubtitleStyle) => {
+      const prevMaxWordsPerLine = styleRef.current.maxWordsPerLine;
       recordHistory();
       styleRef.current = next;
       setStyle(next);
@@ -729,12 +746,16 @@ export function App() {
         ...prev,
         maxWordsPerLine: next.maxWordsPerLine,
       }));
+      if (next.maxWordsPerLine !== prevMaxWordsPerLine) {
+        regroupCuesForMaxWords(next.maxWordsPerLine);
+      }
     },
-    [recordHistory]
+    [recordHistory, regroupCuesForMaxWords]
   );
 
   const handlePatchStyle = useCallback(
     (patch: Partial<SubtitleStyle>) => {
+      const prevMaxWordsPerLine = styleRef.current.maxWordsPerLine;
       const keys = Object.keys(patch) as Array<keyof SubtitleStyle>;
       const isPositionOnly =
         keys.length > 0 && keys.every((k) => k === 'posX' || k === 'posY');
@@ -748,19 +769,20 @@ export function App() {
           : undefined;
 
       recordHistory(coalesceKey);
-      setStyle((prev) => {
-        const next = { ...prev, ...patch };
-        styleRef.current = next;
-        return next;
-      });
+      const nextStyle = { ...styleRef.current, ...patch };
+      styleRef.current = nextStyle;
+      setStyle(nextStyle);
       if (patch.maxWordsPerLine !== undefined) {
         setGenConfig((prev) => ({
           ...prev,
           maxWordsPerLine: patch.maxWordsPerLine!,
         }));
+        if (patch.maxWordsPerLine !== prevMaxWordsPerLine) {
+          regroupCuesForMaxWords(patch.maxWordsPerLine);
+        }
       }
     },
-    [recordHistory]
+    [recordHistory, regroupCuesForMaxWords]
   );
 
   const handlePositionChange = useCallback(
@@ -923,7 +945,7 @@ export function App() {
     try {
       const result = await transcribeVideoWithGemini(
         videoFile,
-        genConfig,
+        { ...genConfig, maxWordsPerLine: styleRef.current.maxWordsPerLine },
         apiKeys,
         poolSettings,
         {
@@ -1271,12 +1293,6 @@ export function App() {
                 errorMessage={genError}
                 onConfigChange={(patch) => {
                   setGenConfig((prev) => ({ ...prev, ...patch }));
-                  if (patch.maxWordsPerLine !== undefined) {
-                    setStyle((prev) => ({
-                      ...prev,
-                      maxWordsPerLine: patch.maxWordsPerLine!,
-                    }));
-                  }
                 }}
                 onModelsLoaded={setAvailableModels}
                 onApiKeysChange={handleApiKeysChange}

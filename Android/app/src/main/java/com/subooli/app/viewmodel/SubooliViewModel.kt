@@ -388,27 +388,62 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
         scheduleCacheSync(_uiState.value.cues)
     }
 
+    private fun regroupCuesForMaxWords(
+        currentCues: List<SubtitleCue>,
+        maxWordsPerLine: Int,
+    ): List<SubtitleCue>? {
+        if (currentCues.isEmpty()) return null
+        val allWords = currentCues.flatMap { it.words }
+        if (allWords.isEmpty()) return null
+        return GeminiApiClient.buildCuesFromWords(allWords, maxWordsPerLine)
+    }
+
     fun applyStylePreset(presetId: AnimationPresetId) {
+        val currentState = _uiState.value
+        val prevMaxWords = currentState.style.maxWordsPerLine
         recordHistory()
-        val updated = SubtitlePresets.applyPreset(_uiState.value.style, presetId)
+        val updated = SubtitlePresets.applyPreset(currentState.style, presetId)
         storage.saveStyle(updated)
+        val rebuiltCues = if (updated.maxWordsPerLine != prevMaxWords) {
+            regroupCuesForMaxWords(currentState.cues, updated.maxWordsPerLine)
+        } else {
+            null
+        }
         _uiState.update {
             it.copy(
                 style = updated,
                 genConfig = it.genConfig.copy(maxWordsPerLine = updated.maxWordsPerLine),
+                cues = rebuiltCues ?: it.cues,
+                hasCustomCues = if (rebuiltCues != null) true else it.hasCustomCues,
             )
+        }
+        if (rebuiltCues != null) {
+            scheduleCacheSync(rebuiltCues)
         }
     }
 
     fun patchStyle(coalesceKey: String?, transform: (SubtitleStyle) -> SubtitleStyle) {
+        val currentState = _uiState.value
+        val prevMaxWords = currentState.style.maxWordsPerLine
+        val updated = transform(currentState.style)
+        if (updated == currentState.style) return
         recordHistory(coalesceKey)
-        val updated = transform(_uiState.value.style)
         storage.saveStyle(updated)
+        val rebuiltCues = if (updated.maxWordsPerLine != prevMaxWords) {
+            regroupCuesForMaxWords(currentState.cues, updated.maxWordsPerLine)
+        } else {
+            null
+        }
         _uiState.update {
             it.copy(
                 style = updated,
                 genConfig = it.genConfig.copy(maxWordsPerLine = updated.maxWordsPerLine),
+                cues = rebuiltCues ?: it.cues,
+                hasCustomCues = if (rebuiltCues != null) true else it.hasCustomCues,
             )
+        }
+        if (rebuiltCues != null) {
+            scheduleCacheSync(rebuiltCues)
         }
     }
 
@@ -711,15 +746,8 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateGenConfig(config: TranscriptionConfig) {
-        val prevWords = _uiState.value.style.maxWordsPerLine
         _uiState.update { state ->
-            val nextStyle = if (config.maxWordsPerLine != prevWords) {
-                state.style.copy(maxWordsPerLine = config.maxWordsPerLine)
-            } else {
-                state.style
-            }
-            if (nextStyle != state.style) storage.saveStyle(nextStyle)
-            state.copy(genConfig = config, style = nextStyle)
+            state.copy(genConfig = config.copy(maxWordsPerLine = state.style.maxWordsPerLine))
         }
     }
 
@@ -799,7 +827,9 @@ class SubooliViewModel(application: Application) : AndroidViewModel(application)
 
                 val result = GeminiApiClient.transcribeAudioChunks(
                     chunks = chunks,
-                    config = _uiState.value.genConfig,
+                    config = _uiState.value.genConfig.copy(
+                        maxWordsPerLine = _uiState.value.style.maxWordsPerLine,
+                    ),
                     keys = _uiState.value.apiKeys,
                     settings = _uiState.value.poolSettings,
                     resumeCheckpoint = matchingCheckpoint,

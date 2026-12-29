@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Languages,
   FileText,
-  SlidersHorizontal,
   Square,
   RotateCcw,
   History,
@@ -358,30 +357,6 @@ export const GeneratePanel: React.FC<GeneratePanelProps> = ({
             </div>
           </div>
         )}
-
-        {/* Max Words Per Line */}
-        <div className="space-y-2 pt-1">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>{isFa ? 'حداکثر کلمه در هر خط' : 'Words per line'}</span>
-            </span>
-            <span className="font-semibold tabular-nums text-[var(--text-primary)]">
-              {config.maxWordsPerLine}
-            </span>
-          </div>
-          <input
-            type="range"
-            min={1}
-            max={8}
-            step={1}
-            value={config.maxWordsPerLine}
-            onChange={(e) =>
-              onConfigChange({ maxWordsPerLine: parseInt(e.target.value, 10) })
-            }
-            className="w-full"
-          />
-        </div>
       </div>
 
       {/* Action CTA, Resumable Checkpoint & Live Progress */}

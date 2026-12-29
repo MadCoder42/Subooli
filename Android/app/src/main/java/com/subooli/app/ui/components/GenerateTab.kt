@@ -34,8 +34,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -358,7 +356,7 @@ fun GenerateTab(
 
         HorizontalDivider(color = colors.borderSubtle)
 
-        // Mode, Languages, Tone, Words per line
+        // Mode, Languages, Tone
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -457,41 +455,6 @@ fun GenerateTab(
                         }
                     }
                 }
-            }
-
-            // Words per line
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (isFa) "حداکثر کلمه در هر خط" else "Words per line",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                    )
-                    Text(
-                        text = config.maxWordsPerLine.toString(),
-                        color = colors.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Slider(
-                    value = config.maxWordsPerLine.toFloat(),
-                    onValueChange = {
-                        onConfigChange(config.copy(maxWordsPerLine = it.roundToInt().coerceIn(1, 8)))
-                    },
-                    valueRange = 1f..8f,
-                    steps = 6,
-                    colors = SliderDefaults.colors(
-                        thumbColor = colors.accent,
-                        activeTrackColor = colors.accent,
-                        inactiveTrackColor = colors.bgHover,
-                    ),
-                    modifier = Modifier.height(28.dp),
-                )
             }
         }
 
